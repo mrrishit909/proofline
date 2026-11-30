@@ -302,6 +302,8 @@ dialog .hint b{color:var(--unknown)}
   .workspace{grid-template-columns:minmax(0,1fr) 340px}
   .panes{grid-template-columns:320px minmax(0,1fr)}
   .record{padding:32px 32px 96px}
+  .record h1{font-size:32px;line-height:36px;font-weight:400}
+  .decision .k small{display:block;margin-left:0}
   .index{padding:24px 24px 48px}
   .bar{padding:8px 24px;gap:16px}
   .h-head{padding:0 16px 16px 24px}
