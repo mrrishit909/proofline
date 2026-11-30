@@ -4,14 +4,14 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
-import { d1, newId, readSession, sha256Hex, signSession, type Session } from "./lib";
-import { type Ctx, Fail, RECORDED_LABEL, SAMPLE_REGISTRATION, type Sql, acceptProposal, approve, createExport, createProposalJob, dismissProposal, fileRetention, getJob, loadWorkspace,
-  putPolicyInEffect, registerSystem, reopen, runJob, seedDemo, wipeWorkspace } from "./domain";
-import type { Member } from "./rules";
-import { PARTNER } from "./sample";
+import { csv, d1, newId, readSession, sha256Hex, signSession, type Session } from "./lib";
+import { type Ctx, Fail, RECORDED_LABEL, SAMPLE_REGISTRATION, type Sql, acceptProposal, approve, closeFinding, createExport, createProposalJob, dismissProposal, fileIncident, fileRetention, getJob,
+  loadWorkspace, putPolicyInEffect, registerSystem, reopen, requestException, runJob, seedDemo, wipeWorkspace } from "./domain";
+import { type Member, clientReport, fmtDate, localParts } from "./rules";
+import { PARTNER, TIME_ZONE } from "./sample";
 
 type Env = { ADMIN_TOKEN?: string; DB: D1Database; ASSETS: { fetch(req: Request | URL | string): Promise<Response> }; SESSION_SECRET?: string; ANTHROPIC_API_KEY?: string; CLAUDE_MODEL?: string };
-type Who = Session & { me: Member; db: Sql };
+type Who = Session & { me: Member; db: Sql; tz: string };
 type App = { Bindings: Env; Variables: { s: Who } };
 type C = Context<App>;
 
@@ -19,13 +19,18 @@ const COOKIE = "pl_session";
 const DEMO_TTL_MS = 24 * 3600 * 1000;
 const MAX_DEMO_WORKSPACES = 400;   // refuse new demos beyond this until old ones expire
 const MAX_BODY = 16 * 1024;
-const APP_ROUTES = /^\/(|workspace|packet\/[A-Za-z0-9_-]{1,64})$/;
-const HEADERS = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY" };
+const APP_ROUTES = /^\/(|pricing|workspace|inbox|clients|packet\/[A-Za-z0-9_-]{1,64})$/;
+const MARKETING = /^\/(|pricing)$/;      // the only routes a crawler may index
+const HEADERS = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" };
+const PILOT_PER_HOUR = 20;               // pilot-interest submissions accepted per hour, all visitors together
 
-type Status = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 500 | 503;
+type Status = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503;
 const fail = (c: C, status: Status, code: string, message: string, extra: object = {}) => c.json({ error: { code, message, ...extra } }, status);
 const now = () => new Date().toISOString();
-const ctx = (c: C): Ctx => ({ db: c.var.s.db, ws: c.var.s.ws, who: c.var.s.me, now: now() });
+// One D1 batch is one transaction. Every mutation in domain.ts commits through this.
+const ctx = (c: C): Ctx => ({ db: c.var.s.db, ws: c.var.s.ws, who: c.var.s.me, now: now(), tz: c.var.s.tz,
+  batch: (stmts) => c.env.DB.batch(stmts.map(([sql, ...p]) => c.env.DB.prepare(sql).bind(...p))) });
 const audit = (db: Sql, ws: string, actor: string, action: string, subject: string) =>
   db.run("INSERT INTO audit_events (workspace_id, at, actor, action, subject) VALUES (?,?,?,?,?)", ws, now(), actor, action, subject);
 
@@ -61,6 +66,7 @@ app.use("/api/*", async (c, next) => {
   }
   await next();
   c.header("Cache-Control", "no-store");
+  c.header("X-Robots-Tag", "noindex");
   for (const [k, v] of Object.entries(HEADERS)) c.header(k, v);
 });
 
@@ -77,12 +83,26 @@ app.post("/api/demo/start", async (c) => {
   const live = await db.first<{ n: number }>("SELECT COUNT(*) AS n FROM workspaces WHERE kind = 'demo'");
   if ((live?.n ?? 0) >= MAX_DEMO_WORKSPACES) return fail(c, 503, "demo_full", "The sample is at capacity. Try again later.");
   const ws = newId("demo"), exp = Date.now() + DEMO_TTL_MS;
-  await db.run("INSERT INTO workspaces (id, name, kind, created_at, expires_at) VALUES (?, ?, 'demo', ?, ?)", ws, PARTNER, now(), new Date(exp).toISOString());
+  await db.run("INSERT INTO workspaces (id, name, kind, created_at, expires_at, time_zone) VALUES (?, ?, 'demo', ?, ?, ?)", ws, PARTNER, now(), new Date(exp).toISOString(), TIME_ZONE);
   const counts = await seedDemo(db, ws);
   const m = (await db.first<MemberRow>("SELECT id, display_name, role, org_id, title FROM members WHERE workspace_id = ? AND role = ? ORDER BY rowid LIMIT 1", ws, b.data.role))!;
   await startSession(c, { ws, member: m.id, role: m.role, kind: "demo", exp });
   await audit(db, ws, m.id, "demo.start", ws);
   return c.json({ workspace_id: ws, member: m, counts, expires_at: new Date(exp).toISOString() }, 201);
+});
+
+/* ---------- public: pilot interest. Stored privately; no route reads it back ---------- */
+
+app.post("/api/pilot-interest", async (c) => {
+  const b = await body(c, z.object({ email: z.string().trim().max(200).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Enter an email address."), organisation: Line(160), note: z.string().trim().max(1000).default(""),
+    consent: z.literal(true, "Consent is needed to store your details.") }));
+  if (!b.ok) return b.res;
+  const db = d1(c.env.DB), t = now();
+  const recent = await db.first<{ n: number }>("SELECT COUNT(*) AS n FROM pilot_interest WHERE at > ?", new Date(Date.now() - 3600_000).toISOString());
+  if ((recent?.n ?? 0) >= PILOT_PER_HOUR) return fail(c, 429, "too_many", "Too many requests in the last hour. Try again later.");
+  // The same address twice is one request; the answer does not reveal whether it was already on file.
+  await db.run("INSERT INTO pilot_interest (at, email, organisation, note, consent) SELECT ?1, ?2, ?3, ?4, 1 WHERE NOT EXISTS (SELECT 1 FROM pilot_interest WHERE email = ?2)", t, b.data.email.toLowerCase(), b.data.organisation, b.data.note || null);
+  return c.json({ received: true }, 201);
 });
 
 /* ---------- operator only: the product-wide spend ledger ---------- */
@@ -104,16 +124,16 @@ app.get("/api/admin/ledger", async (c) => {
 /* ---------- session gate ---------- */
 
 app.use("/api/*", async (c, next) => {
-  if (c.req.path === "/api/demo/start" || c.req.path.startsWith("/api/admin/")) return next();
+  if (c.req.path === "/api/demo/start" || c.req.path === "/api/pilot-interest" || c.req.path.startsWith("/api/admin/")) return next();
   const s = await readSession(c.env.SESSION_SECRET!, getCookie(c, COOKIE));
   if (!s) return fail(c, 401, "no_session", "No session. Start the sample to continue.");
   const db = d1(c.env.DB);
   // Role and membership come from the database on every request, not from the cookie alone.
-  const m = await db.first<MemberRow>(
-    "SELECT m.id, m.display_name, m.role, m.org_id, m.title, w.kind FROM members m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND m.id = ?", s.ws, s.member);
+  const m = await db.first<MemberRow & { time_zone: string }>(
+    "SELECT m.id, m.display_name, m.role, m.org_id, m.title, w.kind, w.time_zone FROM members m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND m.id = ?", s.ws, s.member);
   if (!m) return fail(c, 401, "no_session", "This sample workspace has expired. Start a new one.");
-  const { kind, ...me } = m;
-  c.set("s", { ...s, role: m.role, kind: kind!, me, db });
+  const { kind, time_zone, ...me } = m;
+  c.set("s", { ...s, role: m.role, kind: kind!, me, db, tz: time_zone });
   await next();
 });
 
@@ -147,10 +167,11 @@ app.post("/api/demo/actor", async (c) => {
 app.get("/api/session", async (c) => {
   const s = c.var.s;
   const w = await s.db.first<{ name: string; expires_at: string | null }>("SELECT name, expires_at FROM workspaces WHERE id = ?", s.ws);
-  return c.json({ workspace: { id: s.ws, kind: s.kind, name: w?.name, expires_at: w?.expires_at }, member: s.me, analysis_mode: mode(c), recorded_label: RECORDED_LABEL, today: now().slice(0, 10) });
+  return c.json({ workspace: { id: s.ws, kind: s.kind, name: w?.name, expires_at: w?.expires_at }, member: s.me, analysis_mode: mode(c), recorded_label: RECORDED_LABEL,
+    time_zone: s.tz, today: localParts(now(), s.tz).date });
 });
 
-app.get("/api/workspace", async (c) => c.json({ ...(await loadWorkspace(c.var.s.db, c.var.s.ws)), sample_registration: c.var.s.kind === "demo" ? SAMPLE_REGISTRATION : null }));
+app.get("/api/workspace", async (c) => c.json({ ...(await loadWorkspace(c.var.s.db, c.var.s.ws)), time_zone: c.var.s.tz, sample_registration: c.var.s.kind === "demo" ? SAMPLE_REGISTRATION : null }));
 
 app.get("/api/audit", async (c) => {
   const s = c.var.s;
@@ -210,8 +231,24 @@ app.post("/api/systems/:id/evidence", async (c) => {
 });
 
 app.post("/api/systems/:id/decision", async (c) => {
-  const b = await body(c, z.object({ version: Version, exception: z.object({ clause_id: z.string().max(32), reason: Line(300), lapses_date: DateOnly }).optional() }));
+  const b = await body(c, z.object({ version: Version, exception: z.object({ clause_id: z.string().max(32), reason: Line(300), lapses_date: DateOnly }).optional(), exception_request_id: z.string().max(64).optional() })
+    .refine((v) => !(v.exception && v.exception_request_id), "Send an exception or an exception request, not both."));
   return b.ok ? c.json(await approve(ctx(c), c.req.param("id"), b.data), 201) : b.res;
+});
+
+app.post("/api/systems/:id/incidents", async (c) => {
+  const b = await body(c, z.object({ version: Version, what: Line(200), discovered_date: DateOnly, follow_up: Line(200), follow_up_owner: Line(120), due_date: DateOnly }));
+  return b.ok ? c.json(await fileIncident(ctx(c), c.req.param("id"), b.data), 201) : b.res;
+});
+
+app.post("/api/systems/:id/findings/:clause/close", async (c) => {
+  const b = await body(c, z.object({ version: Version, note: Line(200) }));
+  return b.ok ? c.json(await closeFinding(ctx(c), c.req.param("id"), { ...b.data, clause_id: c.req.param("clause") }), 201) : b.res;
+});
+
+app.post("/api/systems/:id/exception-requests", async (c) => {
+  const b = await body(c, z.object({ version: Version, clause_id: z.string().max(32), reason: Line(300), scope: Line(300), lapses_date: DateOnly }));
+  return b.ok ? c.json(await requestException(ctx(c), c.req.param("id"), b.data), 201) : b.res;
 });
 
 app.post("/api/systems/:id/reopen", async (c) => {
@@ -250,13 +287,25 @@ app.get("/api/exports/:id/json", async (c) => {
   return c.body(e.snapshot, 200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="proofline-${no}-entry-${e.as_of_seq}-${e.id.slice(0, 8)}.json"` });
 });
 
+/* ---------- multi-client report for the partner ---------- */
+
+// The same rows the Clients screen shows, from the same function. An owner gets only their own organization.
+app.get("/api/reports/clients.csv", async (c) => {
+  const s = c.var.s, day = localParts(now(), s.tz).date;
+  const rows = clientReport(await loadWorkspace(s.db, s.ws), day).filter((r) => s.role !== "owner" || r.org_id === s.me.org_id);
+  const out = csv([["Client organisation", "Systems", "Approved", "Open findings", "Overdue reviews", "Overdue items", "Evidence on file (clauses)", "Evidence possible (clauses)", "Policy version", "As of"],
+    ...rows.map((r) => [r.name, r.systems, r.approved, r.open_findings, r.overdue_reviews, r.overdue_items, r.evidence_have, r.evidence_total, `v${r.policy_version}`, fmtDate(day)])]);
+  return c.body(out, 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="proofline-clients-${day}.csv"` });
+});
+
 app.all("/api/*", (c) => fail(c, 404, "not_found", "No such endpoint."));
 
 // App shell: known routes get it with 200, everything else gets the same shell with a real 404 status.
 app.get("*", async (c) => {
   const shell = await c.env.ASSETS.fetch(new URL("/", c.req.url));
-  const known = APP_ROUTES.test(new URL(c.req.url).pathname);
-  return new Response(shell.body, { status: known ? 200 : 404, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", ...HEADERS } });
+  const path = new URL(c.req.url).pathname, known = APP_ROUTES.test(path);
+  return new Response(shell.body, { status: known ? 200 : 404, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", ...HEADERS,
+    ...(MARKETING.test(path) ? {} : { "X-Robots-Tag": "noindex" }) } });
 });
 
 export default app;

@@ -43,6 +43,22 @@ export function addMonths(iso: string, n: number): string {
   return `${yy}-${pad(mm + 1)}-${pad(Math.min(d, last))}`;
 }
 
+export function addDays(iso: string, n: number): string {
+  return new Date(Date.parse(iso + "T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
+}
+export const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86_400_000);
+
+// An instant is stored in UTC. The calendar day and wall time it falls on are read in the workspace's stated time zone,
+// so an entry made at 22:00 in New York is dated that day, not the next one.
+export function localParts(instant: string | Date, timeZone: string): { date: string; time: string } {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(instant)).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+}
+export function isTimeZone(tz: string): boolean {
+  try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; }
+}
+
 // Clause REV-01: reviewed at least every 12 months.
 export const REVIEW_INTERVAL_MONTHS = 12;
 export const reviewDue = (decisionDate: string) => addMonths(decisionDate, REVIEW_INTERVAL_MONTHS);
@@ -72,7 +88,7 @@ export function isStale(statementDate: string | null, asOf: string, maxAgeMonths
 
 /* ---------- permissions: '' means allowed, anything else is the reason shown to the user ---------- */
 
-export type Action = "register" | "propose" | "file" | "approve" | "reopen" | "policy" | "export";
+export type Action = "register" | "propose" | "file" | "approve" | "close" | "reopen" | "incident" | "policy" | "export";
 export type Actor = { id: string; display_name: string; role: Role };
 export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; filed_by?: string[] } = {}): string {
   const owns = who.role === "owner" && (ctx.owner_id === undefined || ctx.owner_id === who.id);
@@ -83,6 +99,13 @@ export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; fil
       if (who.role === "owner") return "Owners cannot approve their own system (clause REV-02). Switch to Reviewer to record a decision.";
       if (ctx.owner_id === who.id || ctx.filed_by?.includes(who.id)) return "The reviewer cannot be the person who owns the system or filed its evidence (clause REV-02).";
       return "";
+    case "close":
+      if (who.role === "reader") return "Readers cannot close a finding. Only a reviewer can.";
+      if (who.role === "owner" || ctx.owner_id === who.id) return "A finding is closed by a reviewer, not by the system's owner (clause REV-02). Switch to Reviewer to close it.";
+      return "";
+    case "incident":
+      if (who.role === "reviewer" || owns) return "";
+      return who.role === "reader" ? "Readers cannot file an incident. Tell the system's owner or a reviewer." : `${notYours} Its owner or a reviewer files incidents.`;
     case "file":
     case "propose":
       if (owns) return "";
@@ -138,6 +161,13 @@ export function approvalBlock(s: SystemState, exceptionClause: string | null = n
   if (exceptionClause && !s.open.includes(exceptionClause)) return `An exception needs an open finding to cover; ${exceptionClause} is not open on this record.`;
   if (s.status !== "Awaiting review" && !exceptionClause) return `Nothing is waiting for review on this record (status: ${s.status}).`;
   return "";
+}
+
+// After a reviewer closes one finding: what the record's status becomes.
+export function statusAfterClose(s: SystemState, clause: string): string {
+  const open = s.open.filter((c) => c !== clause);
+  if (open.length) return statusAfterFiling(open, s.answered);
+  return s.decisions.length ? (s.reeval != null ? RE_EVALUATION : "Approved") : "Registered";
 }
 
 /* ---------- supersession: the newer row points at the older one, which is never edited ---------- */
@@ -213,4 +243,62 @@ export function redactDeep<T>(v: T, names: string[]): T {
 // Reviewers stay named: an approval has to say who made it. Everyone else is redacted, with and without an honorific.
 export function namesToRedact(members: { display_name: string; role: Role }[]): string[] {
   return members.filter((m) => m.role !== "reviewer").flatMap((m) => [m.display_name, m.display_name.replace(/^(Dr|Mr|Mrs|Ms|Mx|Prof)\.? /, "")]);
+}
+
+/* ---------- review inbox and client report: due dates are computed here, never typed in or guessed ---------- */
+
+export type Incident = { id: string; system_id: string; opened_seq: number; what: string; discovered_date: string; follow_up: string; follow_up_owner: string; due_date: string; filed_by: string };
+export type ExceptionRequest = { id: string; system_id: string; clause_id: string; reason: string; scope: string; lapses_date: string; requested_by: string; requested_seq: number };
+export const INCIDENT_CLAUSE = "INC-01";
+export const FINDING_DUE_DAYS = 30;      // an open finding is due 30 days after it was opened
+export const REVIEW_QUEUE_DAYS = 10;     // filed evidence or a request waits at most 10 days for a reviewer
+
+export type InboxKind = "review_due" | "awaiting_review" | "finding" | "incident" | "exception";
+export const INBOX_KINDS: [InboxKind, string][] = [["review_due", "Reviews due"], ["awaiting_review", "Waiting for a reviewer"], ["finding", "Open findings"], ["incident", "Incident follow-ups"], ["exception", "Exceptions"]];
+export type InboxItem = { key: string; kind: InboxKind; system_id: string; org_id: string; clause_id: string | null; what: string; detail: string; due: string; days: number; seq: number };
+
+// A request is pending until any decision is recorded on the system after it.
+export function pendingRequest(requests: ExceptionRequest[], decisions: Decision[], systemId: string, seq = Infinity): ExceptionRequest | null {
+  const r = requests.filter((x) => x.system_id === systemId && x.requested_seq <= seq).sort((a, b) => a.requested_seq - b.requested_seq).at(-1);
+  return r && !decisions.some((d) => d.system_id === systemId && d.entry_seq > r.requested_seq && d.entry_seq <= seq) ? r : null;
+}
+export const dueWords = (days: number) => (days < 0 ? `Overdue by ${-days} ${days === -1 ? "day" : "days"}` : days === 0 ? "Due today" : `Due in ${days} ${days === 1 ? "day" : "days"}`);
+
+type Book = { systems: System[]; entries: Entry[]; decisions: Decision[]; clauses: Clause[]; policy_versions: PolicyVersion[]; incidents: Incident[]; exception_requests: ExceptionRequest[] };
+export function inboxItems(d: Book, today: string): InboxItem[] {
+  const out: InboxItem[] = [];
+  const title = (id: string) => d.clauses.findLast((c) => c.clause_id === id)?.title ?? id;
+  for (const sys of d.systems) {
+    const s = stateAt(d.entries, Infinity, sys.id);
+    if (!s) continue;
+    const mine = d.entries.filter((e) => e.system_id === sys.id);
+    const add = (kind: InboxKind, clause_id: string | null, what: string, detail: string, due: string, seq: number) =>
+      out.push({ key: `${sys.id}|${kind}|${clause_id ?? ""}`, kind, system_id: sys.id, org_id: sys.org_id, clause_id, what, detail, due, days: daysBetween(today, due), seq });
+    const decision = decisionsAt(d.decisions, sys.id, Infinity).current, request = pendingRequest(d.exception_requests, d.decisions, sys.id);
+    for (const c of s.open) {
+      const opened = mine.findLast((e) => e.opens.includes(c))!, incident = c === INCIDENT_CLAUSE ? d.incidents.filter((i) => i.system_id === sys.id).at(-1) : undefined;
+      if (incident) add("incident", c, `Incident follow-up: ${incident.follow_up}`, `${incident.what}. Follow-up owner: ${incident.follow_up_owner}.`, incident.due_date, opened.seq);
+      else if (decision?.exception_clause === c && decision.exception_lapses_date) add("exception", c, `Exception lapses: ${c} ${title(c)}`, decision.exception_reason ?? "", decision.exception_lapses_date, decision.entry_seq);
+      else if (request?.clause_id === c) add("exception", c, `Exception requested: ${c} ${title(c)}`, "Waiting for a reviewer to grant or refuse it.", addDays(d.entries.find((e) => e.seq === request.requested_seq)!.entry_date, REVIEW_QUEUE_DAYS), request.requested_seq);
+      else if (s.answered.includes(c)) { const a = mine.findLast((e) => e.answers.includes(c))!; add("awaiting_review", c, `Evidence filed for ${c} ${title(c)}`, "Waiting for a reviewer to accept it.", addDays(a.entry_date, REVIEW_QUEUE_DAYS), a.seq); }
+      else add("finding", c, `Open finding: ${c} ${title(c)}`, "No evidence on file.", addDays(opened.entry_date, FINDING_DUE_DAYS), opened.seq);
+    }
+    if (s.reeval != null) { const e = mine.find((x) => x.seq === s.reeval)!; add("awaiting_review", null, `Re-evaluation under policy v${e.policy_version}`, e.title, addDays(e.entry_date, FINDING_DUE_DAYS), e.seq); }
+    else if (s.status === "Awaiting review" && !s.open.length) add("awaiting_review", null, "Evidence filed", "Waiting for a reviewer to decide.", addDays(mine.at(-1)!.entry_date, REVIEW_QUEUE_DAYS), s.last);
+    if (decision) add("review_due", null, "Review due", `Last decision ${fmtDate(decision.decided_date)} under policy v${decision.policy_version}.`, decision.review_due_date, decision.entry_seq);
+  }
+  return out.sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.key < b.key ? -1 : 1));
+}
+
+// One row per client organization for the partner. Evidence is a count of clause slots, not a score.
+export function clientReport(d: Book & { organizations: { id: string; name: string }[] }, today: string) {
+  const current = effectiveVersion(d.policy_versions, today), clauses = d.clauses.filter((c) => c.policy_version === current?.version), items = inboxItems(d, today);
+  return d.organizations.map((o) => {
+    const systems = d.systems.filter((s) => s.org_id === o.id), states = systems.map((s) => stateAt(d.entries, Infinity, s.id)).filter((s) => !!s);
+    return { org_id: o.id, name: o.name, systems: systems.length, approved: states.filter((s) => s.status === "Approved").length,
+      open_findings: states.reduce((n, s) => n + s.open.length, 0),
+      overdue_reviews: items.filter((i) => i.org_id === o.id && i.days < 0 && (i.kind === "review_due" || i.kind === "awaiting_review")).length,
+      overdue_items: items.filter((i) => i.org_id === o.id && i.days < 0).length,
+      evidence_have: states.reduce((n, s) => n + clauses.filter((c) => s.ev[c.clause_id]).length, 0), evidence_total: systems.length * clauses.length, policy_version: current?.version ?? 0 };
+  });
 }

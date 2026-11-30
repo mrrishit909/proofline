@@ -5,9 +5,9 @@ import recorded from "../fixtures/recorded-proposal.json";
 import { type d1, newId, sha256Hex } from "./lib";
 import { PaidCallRefused, meteredClaude } from "./meter";
 import { PROMPT_VERSION, PROPOSED_FIELDS, PROPOSE_SYSTEM, Proposal, type Reviewed, acceptancePlan, proposeUser, reviewProposal } from "./propose";
-import { type Action, type Change, type Clause, type Decision, type Entry, type EvidenceVersion, FIELDS, type FieldKey, type Member, type PolicyVersion, RE_EVALUATION, type System,
-  added, affectedByPolicy, approvalBlock, cannot, decisionsAt, effectiveDateProblem, effectiveVersion, evidenceFlags, fmtDate, isDate, namesToRedact, nextEvidenceVersion,
-  redactDeep, reviewDue, reworded, stateAt, statusAfterFiling } from "./rules";
+import { type Action, type Change, type Clause, type Decision, type Entry, type EvidenceVersion, type ExceptionRequest, FIELDS, type FieldKey, INCIDENT_CLAUSE, type Incident, type Member, type PolicyVersion,
+  RE_EVALUATION, type System, added, affectedByPolicy, approvalBlock, cannot, decisionsAt, effectiveDateProblem, effectiveVersion, evidenceFlags, fmtDate, isDate, localParts, namesToRedact,
+  nextEvidenceVersion, pendingRequest, redactDeep, reviewDue, reworded, stateAt, statusAfterClose, statusAfterFiling } from "./rules";
 import { type FindingRow, PARTNER, SAMPLE_COUNTS, sampleRows } from "./sample";
 
 export type Sql = ReturnType<typeof d1>;
@@ -21,12 +21,14 @@ export class Fail extends Error {
   constructor(public status: 403 | 404 | 409 | 422, public code: string, message: string, public extra: object = {}) { super(message); }
 }
 export type Who = Member;
-export type Ctx = { db: Sql; ws: string; who: Who; now: string };       // now: ISO 8601 UTC
-const dateOf = (now: string) => now.slice(0, 10), timeOf = (now: string) => now.slice(11, 16);
+export type Stmt = [sql: string, ...params: unknown[]];
+// now: the instant, ISO 8601 UTC. tz: the workspace's stated time zone, in which calendar days are read. batch: one D1 transaction.
+export type Ctx = { db: Sql; ws: string; who: Who; now: string; tz: string; batch: (stmts: Stmt[]) => Promise<unknown> };
+const today = (x: Ctx) => localParts(x.now, x.tz).date;
 
 /* ---------- demo workspace: disposable, idempotent seed, reset ---------- */
 
-const WS_TABLES = ["audit_events", "exports", "proposals", "jobs", "findings", "decisions", "entries", "evidence_versions", "policy_clauses", "policy_versions", "systems", "members", "organizations"];
+const WS_TABLES = ["audit_events", "exception_requests", "incidents", "exports", "proposals", "jobs", "findings", "decisions", "entries", "evidence_versions", "policy_clauses", "policy_versions", "systems", "members", "organizations"];
 
 export async function wipeWorkspace(db: Sql, ws: string, andWorkspace = false) {
   for (const t of WS_TABLES) await db.run(`DELETE FROM ${t} WHERE workspace_id = ?`, ws);
@@ -93,14 +95,13 @@ export async function loadWorkspace(db: Sql, ws: string) {
     findings: await db.all<FindingRow>("SELECT id, system_id, clause_id, opened_seq, origin, assessment, evidence_id, excerpt, excerpt_status, missing, review_question, run_id FROM findings WHERE workspace_id = ? ORDER BY opened_seq", ws),
     proposals,
     jobs: await db.all<Job>("SELECT id, kind, status, mode, input, error, result, created_at, updated_at FROM jobs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 20", ws),
+    incidents: await db.all<Incident>("SELECT id, system_id, opened_seq, what, discovered_date, follow_up, follow_up_owner, due_date, filed_by FROM incidents WHERE workspace_id = ? ORDER BY opened_seq", ws),
+    exception_requests: await db.all<ExceptionRequest>("SELECT id, system_id, clause_id, reason, scope, lapses_date, requested_by, requested_seq FROM exception_requests WHERE workspace_id = ? ORDER BY requested_seq", ws),
     exports: await db.all<ExportMeta>("SELECT id, system_id, as_of_seq, created_at FROM exports WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50", ws),
   };
 }
 
-/* ---------- mutation plumbing ---------- */
-
-const audit = (x: Ctx, action: string, subject: string, detail?: object) =>
-  x.db.run("INSERT INTO audit_events (workspace_id, at, actor, action, subject, detail) VALUES (?,?,?,?,?,?)", x.ws, x.now, x.who.id, action, subject, detail ? JSON.stringify(detail) : null);
+/* ---------- mutation plumbing: every write of history goes through one atomic batch ---------- */
 
 function allow(x: Ctx, action: Action, ctx: { owner_id?: string; filed_by?: string[] } = {}) {
   const why = cannot(action, x.who, ctx);
@@ -108,7 +109,7 @@ function allow(x: Ctx, action: Action, ctx: { owner_id?: string; filed_by?: stri
 }
 
 const stale = (s: System) => new Fail(409, "version_conflict", "This record changed since you opened it. Reload it and try again.", { current_version: s.version });
-// version: the one the caller read. A stale one is refused before anything else is checked; claim() below settles a true race.
+// version: the one the caller read. A stale one is refused before anything else is checked; the guard in the batch settles a true race.
 async function systemOf(x: Ctx, id: string, version?: number): Promise<System> {
   const s = await x.db.first<System>("SELECT id, record_no, org_id, name, owner_id, version FROM systems WHERE workspace_id = ? AND id = ?", x.ws, id);
   if (!s) throw new Fail(404, "not_found", "No such system in this workspace.");
@@ -116,60 +117,81 @@ async function systemOf(x: Ctx, id: string, version?: number): Promise<System> {
   return s;
 }
 
-// Optimistic concurrency: the caller states the version it read. Whoever bumps it first wins.
-// ponytail: the statements of one mutation are not wrapped in a transaction (the copied D1 adapter has no batch).
-// The claim runs first, so two writers cannot interleave; a crash mid-way can leave a claimed version with no entry. Use DB.batch if that is ever observed.
-async function claim(x: Ctx, s: System, version: number) {
-  const changed = await x.db.run("UPDATE systems SET version = version + 1 WHERE workspace_id = ? AND id = ? AND version = ?", x.ws, s.id, version);
-  if (changed !== 1) throw stale(s);
-}
-
 type NewEntry = Partial<Entry> & { system_id: string; title: string; origin: Entry["origin"]; policy_version: number };
-// The only writer of history. seq is allocated inside the INSERT, so entries are totally ordered per workspace.
-async function append(x: Ctx, e: NewEntry): Promise<number> {
-  const r = entryRow({ seq: 0, entry_date: dateOf(x.now), entry_time: timeOf(x.now), actor_id: e.origin === "rule" ? null : x.who.id, ai_source: null, status: null, changes: null,
-    evidence: [], opens: [], answers: [], closes: [], evidence_id: null, decision_id: null, run_id: null, ...e }, x.now) as unknown as Record<string, unknown>;
-  const cols = ENTRY_COLS.filter((c) => c !== "seq");
-  const row = await x.db.first<{ seq: number }>(
-    `INSERT INTO entries (workspace_id, seq, ${cols.join(", ")}) SELECT ?1, COALESCE(MAX(seq), 0) + 1, ${cols.map((_, i) => `?${i + 2}`).join(", ")} FROM entries WHERE workspace_id = ?1 RETURNING seq`,
-    x.ws, ...cols.map((c) => r[c] ?? null));
-  return row!.seq;
+// The seq of the entry this batch appended last, for rows that point at it.
+const LAST_SEQ = "(SELECT MAX(seq) FROM entries WHERE workspace_id = ?)";
+
+// Statements collected here are sent to D1 as one batch, which is one transaction: a decision, its history entry
+// and its audit event are all written or none is. Nothing in this file writes history any other way.
+class Tx {
+  private stmts: Stmt[] = [];
+  constructor(private x: Ctx) {}
+  run(sql: string, ...params: unknown[]) { this.stmts.push([sql, ...params]); return this; }
+  // Optimistic concurrency inside the transaction: if the version the caller read is gone, the guard insert violates
+  // its CHECK and the whole batch rolls back. Otherwise the version is bumped.
+  claim(s: System, version: number) {
+    this.run("INSERT INTO tx_guard (ok) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM systems WHERE workspace_id = ? AND id = ? AND version = ?)", this.x.ws, s.id, version);
+    return this.run("UPDATE systems SET version = version + 1 WHERE workspace_id = ? AND id = ?", this.x.ws, s.id);
+  }
+  // seq is allocated inside the INSERT, so entries are totally ordered per workspace.
+  entry(e: NewEntry) {
+    const x = this.x, local = localParts(x.now, x.tz);
+    const r = entryRow({ seq: 0, entry_date: local.date, entry_time: local.time, actor_id: e.origin === "rule" ? null : x.who.id, ai_source: null, status: null, changes: null,
+      evidence: [], opens: [], answers: [], closes: [], evidence_id: null, decision_id: null, run_id: null, ...e }, x.now) as unknown as Record<string, unknown>;
+    const cols = ENTRY_COLS.filter((c) => c !== "seq");
+    return this.run(`INSERT INTO entries (workspace_id, seq, ${cols.join(", ")}) SELECT ?1, COALESCE(MAX(seq), 0) + 1, ${cols.map((_, i) => `?${i + 2}`).join(", ")} FROM entries WHERE workspace_id = ?1`,
+      x.ws, ...cols.map((c) => r[c] ?? null));
+  }
+  audit(action: string, subject: string, detail?: object) {
+    return this.run("INSERT INTO audit_events (workspace_id, at, actor, action, subject, detail) VALUES (?,?,?,?,?,?)", this.x.ws, this.x.now, this.x.who.id, action, subject, detail ? JSON.stringify(detail) : null);
+  }
+  async commit(s?: System): Promise<number> {
+    try { await this.x.batch(this.stmts); }
+    catch (e) { if (s && /stale_version/.test(e instanceof Error ? e.message : "")) throw stale(s); throw e; }
+    const row = s ? await this.x.db.first<{ seq: number }>("SELECT MAX(seq) AS seq FROM entries WHERE workspace_id = ? AND system_id = ?", this.x.ws, s.id) : null;
+    return row?.seq ?? 0;
+  }
 }
 
 async function policyNow(x: Ctx) {
   const versions = await x.db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ? ORDER BY version", x.ws);
-  const pv = effectiveVersion(versions, dateOf(x.now));
+  const pv = effectiveVersion(versions, today(x));
   if (!pv) throw new Fail(422, "no_policy", "No policy version is in effect in this workspace.");
   const clauses = await x.db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", x.ws, pv.version);
-  return { versions, pv, clauses, has: (id: string) => clauses.some((c) => c.clause_id === id) };
+  return { versions, pv, clauses, has: (id: string) => clauses.some((c) => c.clause_id === id), title: (id: string) => clauses.find((c) => c.clause_id === id)?.title ?? "" };
 }
 const entriesOf = async (x: Ctx, systemId?: string) => (await x.db.all<Record<string, unknown>>(
   `SELECT seq, system_id, entry_date, entry_time, title, actor_id, origin, ai_source, policy_version, status, changes, evidence, opens, answers, closes, evidence_id, decision_id, run_id
    FROM entries WHERE workspace_id = ?1 AND (?2 IS NULL OR system_id = ?2) ORDER BY seq`, x.ws, systemId ?? null)).map(parseEntry);
+const stateOf = async (x: Ctx, s: System) => stateAt(await entriesOf(x, s.id), Infinity, s.id)!;
 
 /* ---------- register a system: the owner supplies the tool description ---------- */
 
 export async function registerSystem(x: Ctx, a: { key: string; name: string; description: string; statement_date: string | null }) {
   allow(x, "register");
   if (!x.who.org_id) throw new Fail(422, "no_organization", "This member does not belong to a client organization.");
-  if (a.statement_date && (!isDate(a.statement_date) || a.statement_date > dateOf(x.now))) throw new Fail(422, "bad_date", "The date on the note must be a real date that is not in the future.");
+  if (a.statement_date && (!isDate(a.statement_date) || a.statement_date > today(x))) throw new Fail(422, "bad_date", "The date on the note must be a real date that is not in the future.");
   const id = `sys_${a.key}`;
-  const had = await x.db.first<System>("SELECT id, record_no, org_id, name, owner_id, version FROM systems WHERE workspace_id = ? AND id = ?", x.ws, id);
+  const existing = () => x.db.first<System>("SELECT id, record_no, org_id, name, owner_id, version FROM systems WHERE workspace_id = ? AND id = ?", x.ws, id);
+  const had = await existing();
   if (had) return { system: had, reused: true };
   const { pv, has } = await policyNow(x);
-  const n = await x.db.first<{ n: number }>("SELECT COALESCE(MAX(CAST(SUBSTR(record_no, 4) AS INTEGER)), 0) + 1 AS n FROM systems WHERE workspace_id = ?", x.ws);
-  const record_no = `PL-${String(n!.n).padStart(4, "0")}`;
-  const made = await x.db.run("INSERT OR IGNORE INTO systems (workspace_id, id, record_no, org_id, name, owner_id, created_at) VALUES (?,?,?,?,?,?,?)", x.ws, id, record_no, x.who.org_id, a.name, x.who.id, x.now);
-  if (made !== 1) return { system: await systemOf(x, id), reused: true };
   const evidence_id = newId("ev");
-  await x.db.run("INSERT INTO evidence_versions (workspace_id, id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, filed_at) VALUES (?,?,?,'vendor_note',1,?,?,?,?,?,?)",
-    x.ws, evidence_id, id, `Vendor note for ${a.name}`, a.description, a.statement_date, "tool description supplied by the owner", x.who.id, x.now);
   const contact = await x.db.first<{ contact: string | null }>("SELECT contact FROM members WHERE workspace_id = ? AND id = ?", x.ws, x.who.id);
   const changes: Partial<Record<FieldKey, Change>> = { system: [a.name, "known"], owner: [x.who.display_name, "known"], contact: contact?.contact ? [contact.contact, "known"] : [null, "unknown"] };
-  const seq = await append(x, { system_id: id, title: `System registered: ${a.name}`, origin: "human", policy_version: pv.version, status: "Registered", changes,
-    evidence: ["INV-01", "OWN-01", ...(contact?.contact ? ["OWN-02"] : [])].filter(has), evidence_id });
-  await audit(x, "system.register", id, { record_no, seq });
-  return { system: await systemOf(x, id), reused: false, seq };
+  const tx = new Tx(x)
+    // The record number is allocated in the same statement that inserts the row. A repeated key fails the primary key and rolls everything back.
+    .run(`INSERT INTO systems (workspace_id, id, record_no, org_id, name, owner_id, created_at)
+          SELECT ?1, ?2, 'PL-' || printf('%04d', COALESCE(MAX(CAST(SUBSTR(record_no, 4) AS INTEGER)), 0) + 1), ?3, ?4, ?5, ?6 FROM systems WHERE workspace_id = ?1`, x.ws, id, x.who.org_id, a.name, x.who.id, x.now)
+    .run("INSERT INTO evidence_versions (workspace_id, id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, filed_at) VALUES (?,?,?,'vendor_note',1,?,?,?,?,?,?)",
+      x.ws, evidence_id, id, `Vendor note for ${a.name}`, a.description, a.statement_date, "tool description supplied by the owner", x.who.id, x.now)
+    .entry({ system_id: id, title: `System registered: ${a.name}`, origin: "human", policy_version: pv.version, status: "Registered", changes,
+      evidence: ["INV-01", "OWN-01", ...(contact?.contact ? ["OWN-02"] : [])].filter(has), evidence_id })
+    .audit("system.register", id);
+  try { await tx.commit(); }
+  catch (e) { const now = await existing(); if (now) return { system: now, reused: true }; throw e; }
+  const system = (await existing())!;
+  return { system, reused: false, seq: (await x.db.first<{ seq: number }>("SELECT MAX(seq) AS seq FROM entries WHERE workspace_id = ? AND system_id = ?", x.ws, id))!.seq };
 }
 
 /* ---------- the proposal job: recorded or live, one review path ---------- */
@@ -192,7 +214,7 @@ export async function createProposalJob(x: Ctx, systemId: string, key: string, m
   if (!note) throw new Fail(422, "no_evidence", "This record has no tool description on file to read.");
   if (mode === "recorded" && !recordedFor(note.body)) throw new Fail(422, "no_recording", "No recorded example exists for this text, and live analysis is not available in this workspace. Use the sample vendor note unchanged to see the recorded example.");
   await x.db.run("INSERT OR IGNORE INTO jobs (workspace_id, id, kind, status, input, mode, created_at, updated_at) VALUES (?, ?, 'propose', 'queued', ?, ?, ?, ?)", x.ws, key, input, mode, x.now, x.now);
-  await audit(x, "job.create", key, { system_id: systemId, mode });
+  await x.db.run("INSERT INTO audit_events (workspace_id, at, actor, action, subject, detail) VALUES (?,?,?,?,?,?)", x.ws, x.now, x.who.id, "job.create", key, JSON.stringify({ system_id: systemId, mode }));
   return { job: (await getJob(x.db, x.ws, key))!, reused: false };
 }
 
@@ -208,7 +230,8 @@ export async function runJob(db: Sql, env: { ANTHROPIC_API_KEY?: string; CLAUDE_
     const note = await vendorNote(db, ws, system_id);
     if (!sys || !note) throw new JobFailure("no_evidence");
     const versions = await db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ?", ws);
-    const pv = effectiveVersion(versions, now().slice(0, 10));
+    const tz = (await db.first<{ time_zone: string }>("SELECT time_zone FROM workspaces WHERE id = ?", ws))?.time_zone ?? "UTC";
+    const pv = effectiveVersion(versions, localParts(now(), tz).date);
     if (!pv) throw new JobFailure("no_policy");
     const clauses = await db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", ws, pv.version);
 
@@ -257,30 +280,29 @@ export async function acceptProposal(x: Ctx, id: string, version: number) {
   const p = await proposalOf(x, id), s = await systemOf(x, p.system_id, version);
   allow(x, "propose", { owner_id: s.owner_id });
   const { pv, has } = await policyNow(x);
-  await claim(x, s, version);
   const plan = acceptancePlan(p.reviewed);
   const opens = plan.opens.filter((f) => has(f.clause_id));
   const changes = Object.fromEntries(PROPOSED_FIELDS.map((k) => [k, [p.reviewed.fields[k].value, p.reviewed.fields[k].basis]])) as Partial<Record<FieldKey, Change>>;
   const unknown = PROPOSED_FIELDS.filter((k) => p.reviewed.fields[k].basis === "unknown");
-  let last = await append(x, { system_id: s.id, title: `Inventory entry proposed from the vendor note${unknown.length ? `; ${unknown.join(" and ")} left unknown` : ""}`, origin: "ai_accepted",
-    ai_source: "the vendor note supplied by the owner", policy_version: pv.version, changes, evidence: plan.evidenced.filter(has), evidence_id: p.evidence_id, run_id: p.run_id,
-    status: opens.length ? null : "Awaiting review" });
-  for (const f of opens) {
-    const seq = last = await append(x, { system_id: s.id, title: `Finding opened: ${f.clause_id} ${f.clause_title}`, origin: "ai_accepted", ai_source: `policy clause ${f.clause_id} and the vendor note`,
-      policy_version: pv.version, opens: [f.clause_id], status: "Finding open", run_id: p.run_id });
-    await x.db.run("INSERT INTO findings (workspace_id, id, system_id, clause_id, opened_seq, origin, assessment, evidence_id, excerpt, excerpt_status, missing, review_question, run_id) VALUES (?,?,?,?,?,'model',?,?,?,?,?,?,?)",
-      x.ws, newId("f"), s.id, f.clause_id, seq, f.assessment, p.evidence_id, f.excerpt, f.excerpt_status, f.missing, f.review_question, p.run_id);
-  }
-  await x.db.run("UPDATE proposals SET status = 'accepted', decided_by = ?, decided_at = ? WHERE workspace_id = ? AND id = ? AND status = 'proposed'", x.who.id, x.now, x.ws, id);
-  await audit(x, "proposal.accept", id, { system_id: s.id, seq: last, findings_opened: opens.map((f) => f.clause_id) });
-  return { seq: last };
+  const tx = new Tx(x).claim(s, version)
+    .entry({ system_id: s.id, title: `Inventory entry proposed from the vendor note${unknown.length ? `; ${unknown.join(" and ")} left unknown` : ""}`, origin: "ai_accepted",
+      ai_source: "the vendor note supplied by the owner", policy_version: pv.version, changes, evidence: plan.evidenced.filter(has), evidence_id: p.evidence_id, run_id: p.run_id,
+      status: opens.length ? null : "Awaiting review" });
+  for (const f of opens) tx
+    .entry({ system_id: s.id, title: `Finding opened: ${f.clause_id} ${f.clause_title}`, origin: "ai_accepted", ai_source: `policy clause ${f.clause_id} and the vendor note`,
+      policy_version: pv.version, opens: [f.clause_id], status: "Finding open", run_id: p.run_id })
+    .run(`INSERT INTO findings (workspace_id, id, system_id, clause_id, opened_seq, origin, assessment, evidence_id, excerpt, excerpt_status, missing, review_question, run_id) VALUES (?,?,?,?,${LAST_SEQ},'model',?,?,?,?,?,?,?)`,
+      x.ws, newId("f"), s.id, f.clause_id, x.ws, f.assessment, p.evidence_id, f.excerpt, f.excerpt_status, f.missing, f.review_question, p.run_id);
+  tx.run("UPDATE proposals SET status = 'accepted', decided_by = ?, decided_at = ? WHERE workspace_id = ? AND id = ? AND status = 'proposed'", x.who.id, x.now, x.ws, id)
+    .audit("proposal.accept", id, { system_id: s.id, findings_opened: opens.map((f) => f.clause_id) });
+  return { seq: await tx.commit(s) };
 }
 
 export async function dismissProposal(x: Ctx, id: string) {
   const p = await proposalOf(x, id), s = await systemOf(x, p.system_id);
   allow(x, "propose", { owner_id: s.owner_id });
-  await x.db.run("UPDATE proposals SET status = 'dismissed', decided_by = ?, decided_at = ? WHERE workspace_id = ? AND id = ? AND status = 'proposed'", x.who.id, x.now, x.ws, id);
-  await audit(x, "proposal.dismiss", id, { system_id: s.id });
+  await new Tx(x).run("UPDATE proposals SET status = 'dismissed', decided_by = ?, decided_at = ? WHERE workspace_id = ? AND id = ? AND status = 'proposed'", x.who.id, x.now, x.ws, id)
+    .audit("proposal.dismiss", id, { system_id: s.id }).commit();
 }
 
 /* ---------- evidence intake: a dated retention statement ---------- */
@@ -288,25 +310,79 @@ export async function dismissProposal(x: Ctx, id: string) {
 export async function fileRetention(x: Ctx, systemId: string, a: { version: number; period: string; statement_date: string; source: string }) {
   const s = await systemOf(x, systemId, a.version);
   allow(x, "file", { owner_id: s.owner_id });
-  if (!isDate(a.statement_date) || a.statement_date > dateOf(x.now)) throw new Fail(422, "bad_date", "The date on the statement must be a real date that is not in the future.");
+  if (!isDate(a.statement_date) || a.statement_date > today(x)) throw new Fail(422, "bad_date", "The date on the statement must be a real date that is not in the future.");
   const { pv, has } = await policyNow(x);
-  const state = stateAt(await entriesOf(x, s.id), Infinity, s.id)!;
-  await claim(x, s, a.version);
+  const state = await stateOf(x, s);
   const existing = await x.db.all<EvidenceVersion>("SELECT id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, supersedes_id FROM evidence_versions WHERE workspace_id = ? AND system_id = ?", x.ws, s.id);
   const next = nextEvidenceVersion(existing, s.id, "retention_statement"), evidence_id = newId("ev");
   const value = `${a.period}, per ${a.source} dated ${fmtDate(a.statement_date)}`;
-  await x.db.run("INSERT INTO evidence_versions (workspace_id, id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, filed_at, supersedes_id) VALUES (?,?,?,'retention_statement',?,?,?,?,?,?,?,?)",
-    x.ws, evidence_id, s.id, next.version, `Retention statement: ${a.period}`, `Retention period: ${value}.`, a.statement_date, a.source, x.who.id, x.now, next.supersedes_id);
   const answers = state.open.includes("RET-02") ? ["RET-02"] : [];
-  const seq = await append(x, { system_id: s.id, title: `Retention statement added: ${a.period} (statement dated ${fmtDate(a.statement_date)})`, origin: "human", policy_version: pv.version,
-    changes: { retention: [value, "known"] }, evidence: ["RET-02"].filter(has), answers, evidence_id, status: statusAfterFiling(state.open, [...state.answered, ...answers]) });
-  await audit(x, "evidence.file", evidence_id, { system_id: s.id, seq, supersedes: next.supersedes_id });
+  const seq = await new Tx(x).claim(s, a.version)
+    .run("INSERT INTO evidence_versions (workspace_id, id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, filed_at, supersedes_id) VALUES (?,?,?,'retention_statement',?,?,?,?,?,?,?,?)",
+      x.ws, evidence_id, s.id, next.version, `Retention statement: ${a.period}`, `Retention period: ${value}.`, a.statement_date, a.source, x.who.id, x.now, next.supersedes_id)
+    .entry({ system_id: s.id, title: `Retention statement added: ${a.period} (statement dated ${fmtDate(a.statement_date)})`, origin: "human", policy_version: pv.version,
+      changes: { retention: [value, "known"] }, evidence: ["RET-02"].filter(has), answers, evidence_id, status: statusAfterFiling(state.open, [...state.answered, ...answers]) })
+    .audit("evidence.file", evidence_id, { system_id: s.id, supersedes: next.supersedes_id })
+    .commit(s);
   return { seq, evidence_id };
+}
+
+/* ---------- incidents: anyone accountable can file one; only a reviewer closes the finding ---------- */
+
+export async function fileIncident(x: Ctx, systemId: string, a: { version: number; what: string; discovered_date: string; follow_up: string; follow_up_owner: string; due_date: string }) {
+  const s = await systemOf(x, systemId, a.version);
+  allow(x, "incident", { owner_id: s.owner_id });
+  const day = today(x);
+  if (!isDate(a.discovered_date) || a.discovered_date > day) throw new Fail(422, "bad_date", "The discovery date must be a real date that is not in the future.");
+  if (!isDate(a.due_date) || a.due_date < day) throw new Fail(422, "bad_date", "The follow-up needs a real due date, today or later (clause INC-02).");
+  const { pv, has } = await policyNow(x);
+  if (!has(INCIDENT_CLAUSE)) throw new Fail(422, "unknown_clause", `Policy v${pv.version} has no incident clause to file against.`);
+  const state = await stateOf(x, s);
+  if (state.open.includes(INCIDENT_CLAUSE)) throw new Fail(422, "incident_open", "An incident is already open on this record. A reviewer closes it before another is filed.");
+  const seq = await new Tx(x).claim(s, a.version)
+    .entry({ system_id: s.id, title: `Incident logged: ${a.what}`, origin: "human", policy_version: pv.version, status: "Incident open", opens: [INCIDENT_CLAUSE], evidence: ["INC-02"].filter(has) })
+    .run(`INSERT INTO incidents (workspace_id, id, system_id, opened_seq, what, discovered_date, follow_up, follow_up_owner, due_date, filed_by) VALUES (?,?,?,${LAST_SEQ},?,?,?,?,?,?)`,
+      x.ws, newId("inc"), s.id, x.ws, a.what, a.discovered_date, a.follow_up, a.follow_up_owner, a.due_date, x.who.id)
+    .audit("incident.file", s.id, { due_date: a.due_date })
+    .commit(s);
+  return { seq };
+}
+
+export async function closeFinding(x: Ctx, systemId: string, a: { version: number; clause_id: string; note: string }) {
+  const s = await systemOf(x, systemId, a.version);
+  allow(x, "close", { owner_id: s.owner_id });
+  const state = await stateOf(x, s);
+  if (!state.open.includes(a.clause_id)) throw new Fail(422, "not_open", `${a.clause_id} is not an open finding on this record.`);
+  const { pv, title } = await policyNow(x);
+  const seq = await new Tx(x).claim(s, a.version)
+    .entry({ system_id: s.id, title: `Finding closed: ${a.clause_id} ${title(a.clause_id)}. ${a.note}`, origin: "human", policy_version: pv.version, closes: [a.clause_id], status: statusAfterClose(state, a.clause_id) })
+    .audit("finding.close", s.id, { clause_id: a.clause_id })
+    .commit(s);
+  return { seq };
+}
+
+/* ---------- exceptions: the owner asks, a reviewer's decision grants ---------- */
+
+export async function requestException(x: Ctx, systemId: string, a: { version: number; clause_id: string; reason: string; scope: string; lapses_date: string }) {
+  const s = await systemOf(x, systemId, a.version);
+  allow(x, "file", { owner_id: s.owner_id });
+  if (!isDate(a.lapses_date) || a.lapses_date <= today(x)) throw new Fail(422, "bad_date", "An exception must lapse on a real date after today (clause EXC-01).");
+  const state = await stateOf(x, s);
+  if (!state.open.includes(a.clause_id) || state.answered.includes(a.clause_id)) throw new Fail(422, "not_open", `An exception needs an open finding with no evidence; ${a.clause_id} is not one on this record.`);
+  const { pv } = await policyNow(x);
+  const id = newId("exr");
+  const seq = await new Tx(x).claim(s, a.version)
+    .entry({ system_id: s.id, title: `Exception requested: ${a.clause_id} until ${fmtDate(a.lapses_date)}`, origin: "human", policy_version: pv.version, status: "Exception requested" })
+    .run(`INSERT INTO exception_requests (workspace_id, id, system_id, clause_id, reason, scope, lapses_date, requested_by, requested_seq) VALUES (?,?,?,?,?,?,?,?,${LAST_SEQ})`,
+      x.ws, id, s.id, a.clause_id, a.reason, a.scope, a.lapses_date, x.who.id, x.ws)
+    .audit("exception.request", id, { system_id: s.id, clause_id: a.clause_id, lapses_date: a.lapses_date })
+    .commit(s);
+  return { seq, request_id: id };
 }
 
 /* ---------- decisions: only a reviewer, never the owner or the filer, never the model ---------- */
 
-export async function approve(x: Ctx, systemId: string, a: { version: number; exception?: { clause_id: string; reason: string; lapses_date: string } }) {
+export async function approve(x: Ctx, systemId: string, a: { version: number; exception?: { clause_id: string; reason: string; lapses_date: string }; exception_request_id?: string }) {
   const s = await systemOf(x, systemId, a.version);
   const entries = await entriesOf(x, s.id), state = stateAt(entries, Infinity, s.id)!;
   const decisions = await x.db.all<Decision>(`SELECT ${DECISION_COLS.join(", ")} FROM decisions WHERE workspace_id = ? AND system_id = ?`, x.ws, s.id);
@@ -315,22 +391,31 @@ export async function approve(x: Ctx, systemId: string, a: { version: number; ex
   const filed_by = entries.filter((e) => e.seq > (prior?.entry_seq ?? 0) && e.evidence_id && e.actor_id).map((e) => e.actor_id!);
   allow(x, "approve", { owner_id: s.owner_id, filed_by });
   const { pv, has } = await policyNow(x);
-  const today = dateOf(x.now), exc = a.exception ?? null;
+  const day = today(x);
+  let exc: { clause_id: string; reason: string; lapses_date: string } | null = a.exception ?? null, scope = state.fields.scope[0] ?? "Not stated";
+  if (a.exception_request_id) {
+    const requests = await x.db.all<ExceptionRequest>("SELECT id, system_id, clause_id, reason, scope, lapses_date, requested_by, requested_seq FROM exception_requests WHERE workspace_id = ? AND system_id = ?", x.ws, s.id);
+    const r = pendingRequest(requests, decisions, s.id);
+    if (!r || r.id !== a.exception_request_id) throw new Fail(422, "no_request", "That exception request is not waiting for a decision on this record.");
+    exc = { clause_id: r.clause_id, reason: r.reason, lapses_date: r.lapses_date }; scope = r.scope;
+  }
   if (exc) {
     if (!has(exc.clause_id)) throw new Fail(422, "unknown_clause", `Clause ${exc.clause_id} does not exist in policy v${pv.version}.`);
-    if (!isDate(exc.lapses_date) || exc.lapses_date <= today) throw new Fail(422, "bad_date", "An exception must lapse on a real date after today (clause EXC-01).");
+    if (!isDate(exc.lapses_date) || exc.lapses_date <= day) throw new Fail(422, "bad_date", "An exception must lapse on a real date after today (clause EXC-01).");
   }
   const block = approvalBlock(state, exc?.clause_id ?? null);
   if (block) throw new Fail(422, "not_approvable", block);
-  await claim(x, s, a.version);
   const owner = await x.db.first<{ display_name: string }>("SELECT display_name FROM members WHERE workspace_id = ? AND id = ?", x.ws, s.owner_id);
-  const id = newId("dec"), due = reviewDue(today), kind = exc ? "Approved with exception" : "Approved";
-  const seq = await append(x, { system_id: s.id, title: `Approved under policy v${pv.version}${exc ? " with one exception" : ""}`, origin: "human", policy_version: pv.version, status: "Approved",
-    changes: { due: [fmtDate(due), "known"] }, evidence: ["REV-01", "REV-02"].filter(has), closes: state.open.filter((c) => c !== exc?.clause_id), decision_id: id });
+  const id = newId("dec"), due = reviewDue(day), kind = exc ? "Approved with exception" : "Approved";
   // The decision keeps the version in effect on the day it was made. No later policy change touches this row (see the trigger in 0002).
-  await x.db.run(`INSERT INTO decisions (workspace_id, ${DECISION_COLS.join(", ")}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, x.ws, id, s.id, seq, kind, x.who.id, owner?.display_name ?? "Not recorded",
-    state.fields.scope[0] ?? "Not stated", pv.version, pv.effective_date, today, timeOf(x.now), due, exc?.clause_id ?? null, exc?.reason ?? null, exc?.lapses_date ?? null, prior?.id ?? null);
-  await audit(x, "decision.approve", id, { system_id: s.id, seq, policy_version: pv.version, supersedes: prior?.id ?? null, exception: exc?.clause_id ?? null });
+  // Entry, decision and audit event go in one batch: all three are written or none is.
+  const seq = await new Tx(x).claim(s, a.version)
+    .entry({ system_id: s.id, title: `Approved under policy v${pv.version}${exc ? ` with one exception (${exc.clause_id} until ${fmtDate(exc.lapses_date)})` : ""}`, origin: "human", policy_version: pv.version, status: "Approved",
+      changes: { due: [fmtDate(due), "known"] }, evidence: ["REV-01", "REV-02", ...(exc ? ["EXC-01"] : [])].filter(has), closes: state.open.filter((c) => c !== exc?.clause_id), decision_id: id })
+    .run(`INSERT INTO decisions (workspace_id, ${DECISION_COLS.join(", ")}) VALUES (?,?,?,${LAST_SEQ},?,?,?,?,?,?,?,?,?,?,?,?,?)`, x.ws, id, s.id, x.ws, kind, x.who.id, owner?.display_name ?? "Not recorded",
+      scope, pv.version, pv.effective_date, day, localParts(x.now, x.tz).time, due, exc?.clause_id ?? null, exc?.reason ?? null, exc?.lapses_date ?? null, prior?.id ?? null)
+    .audit("decision.approve", id, { system_id: s.id, policy_version: pv.version, supersedes: prior?.id ?? null, exception: exc?.clause_id ?? null })
+    .commit(s);
   return { seq, decision_id: id };
 }
 
@@ -338,13 +423,13 @@ export async function approve(x: Ctx, systemId: string, a: { version: number; ex
 export async function reopen(x: Ctx, systemId: string, a: { version: number; reason: string }) {
   const s = await systemOf(x, systemId, a.version);
   allow(x, "reopen", { owner_id: s.owner_id });
-  const state = stateAt(await entriesOf(x, s.id), Infinity, s.id)!;
+  const state = await stateOf(x, s);
   if (!state.decisions.length) throw new Fail(422, "no_decision", "There is no decision on this record to reopen.");
   if (state.status === "Reopened") throw new Fail(422, "already_reopened", "This review is already reopened.");
   const { pv } = await policyNow(x);
-  await claim(x, s, a.version);
-  const seq = await append(x, { system_id: s.id, title: `Review reopened: ${a.reason}`, origin: "human", policy_version: pv.version, status: "Reopened" });
-  await audit(x, "review.reopen", s.id, { seq });
+  const seq = await new Tx(x).claim(s, a.version)
+    .entry({ system_id: s.id, title: `Review reopened: ${a.reason}`, origin: "human", policy_version: pv.version, status: "Reopened" })
+    .audit("review.reopen", s.id).commit(s);
   return { seq };
 }
 
@@ -352,30 +437,31 @@ export async function reopen(x: Ctx, systemId: string, a: { version: number; rea
 
 export async function putPolicyInEffect(x: Ctx, version: number) {
   allow(x, "policy");
-  const today = dateOf(x.now);
+  const day = today(x);
   const versions = await x.db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ? ORDER BY version", x.ws);
   const target = versions.find((v) => v.version === version);
   if (!target) throw new Fail(404, "not_found", "No such policy version in this workspace.");
-  const current = effectiveVersion(versions, today);
-  if (target.status !== "draft") throw new Fail(409, "already_in_effect", `Policy v${version} is already in effect.`);
+  const current = effectiveVersion(versions, day);
+  const already = new Fail(409, "already_in_effect", `Policy v${version} is already in effect.`);
+  if (target.status !== "draft") throw already;
   if (current && version !== current.version + 1) throw new Fail(422, "out_of_order", `Policy v${current.version + 1} must take effect before v${version}.`);
-  const bad = effectiveDateProblem(versions, today, today);
+  const bad = effectiveDateProblem(versions, day, day);
   if (bad) throw new Fail(422, "bad_date", bad);
-  const changed = await x.db.run("UPDATE policy_versions SET status = 'in_effect', effective_date = ?, put_in_effect_by = ?, put_in_effect_at = ? WHERE workspace_id = ? AND version = ? AND status = 'draft'",
-    today, x.who.id, x.now, x.ws, version);
-  if (changed !== 1) throw new Fail(409, "already_in_effect", `Policy v${version} is already in effect.`);
   const clausesOf = (v: number) => x.db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", x.ws, v);
   const prev = current ? await clausesOf(current.version) : [], next = await clausesOf(version);
   const entries = await entriesOf(x), systems = await x.db.all<System>("SELECT id, record_no, org_id, name, owner_id, version FROM systems WHERE workspace_id = ? ORDER BY record_no", x.ws);
   const affected = affectedByPolicy(prev, next, systems.map((s) => ({ system_id: s.id, state: stateAt(entries, Infinity, s.id)! })).filter((r) => r.state));
+  const tx = new Tx(x)
+    .run("INSERT INTO tx_guard (ok) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM policy_versions WHERE workspace_id = ? AND version = ? AND status = 'draft')", x.ws, version)
+    .run("UPDATE policy_versions SET status = 'in_effect', effective_date = ?, put_in_effect_by = ?, put_in_effect_at = ? WHERE workspace_id = ? AND version = ?", day, x.who.id, x.now, x.ws, version);
   // Written by rule, not by the person who issued the version: actor is null and the byline reads "Policy rule".
   // These are new entries. No existing entry or decision is updated, so nothing is backdated.
-  for (const a of affected) {
-    await x.db.run("UPDATE systems SET version = version + 1 WHERE workspace_id = ? AND id = ?", x.ws, a.system_id);
-    await append(x, { system_id: a.system_id, title: `Marked for re-evaluation: policy v${version} rewords ${a.clauses.join(" and ")}`, origin: "rule", policy_version: version, status: RE_EVALUATION });
-  }
-  await audit(x, "policy.in_effect", `v${version}`, { effective_date: today, reworded: reworded(prev, next), added: added(prev, next), re_evaluated: affected.map((a) => a.system_id) });
-  return { version, effective_date: today, affected };
+  for (const a of affected) tx
+    .run("UPDATE systems SET version = version + 1 WHERE workspace_id = ? AND id = ?", x.ws, a.system_id)
+    .entry({ system_id: a.system_id, title: `Marked for re-evaluation: policy v${version} rewords ${a.clauses.join(" and ")}`, origin: "rule", policy_version: version, status: RE_EVALUATION });
+  tx.audit("policy.in_effect", `v${version}`, { effective_date: day, reworded: reworded(prev, next), added: added(prev, next), re_evaluated: affected.map((a) => a.system_id) });
+  try { await tx.commit(); } catch (e) { if (/stale_version/.test(e instanceof Error ? e.message : "")) throw already; throw e; }
+  return { version, effective_date: day, affected };
 }
 
 /* ---------- redacted packet: an immutable snapshot of one record as of one entry ---------- */
@@ -401,7 +487,7 @@ export async function buildSnapshot(x: Ctx, systemId: string, asOfSeq: number, s
     exception: d.exception_clause ? { clause_id: d.exception_clause, reason: d.exception_reason, lapses_date: d.exception_lapses_date } : null, supersedes: d.supersedes_id, stands: d.id === current?.id });
   const snap = {
     product: "Proofline", kind: "Redacted review packet", sample, note: sample ? `Sample data, all names fictional. AI-suggested entries are a ${RECORDED_LABEL.toLowerCase()}.` : null,
-    created_at: x.now, created_by: { name: x.who.display_name, role: x.who.role },
+    created_at: x.now, time_zone: x.tz, created_local: localParts(x.now, x.tz), created_by: { name: x.who.display_name, role: x.who.role },
     redaction: { rules: ["Personal names of everyone who is not a reviewer are replaced with [name redacted].", "Any line that carries an email address or a phone number is replaced with [contact details redacted]."] },
     partner: PARTNER, organization: w.organizations.find((o) => o.id === sys.org_id)?.name ?? "", system: { record_no: sys.record_no, name: sys.name },
     as_of: { seq: at.seq, date: at.entry_date, time: at.entry_time, title: at.title, policy_version: pv.version, policy_effective_date: pv.effective_date, is_latest: !w.entries.some((e) => e.system_id === systemId && e.seq > asOfSeq) },
@@ -409,7 +495,9 @@ export async function buildSnapshot(x: Ctx, systemId: string, asOfSeq: number, s
     fields: FIELDS.map(([key, label]) => ({ key, label, value: state.fields[key][0], basis: state.fields[key][1] })),
     decisions: [...superseded, ...(current ? [current] : [])].map(decision),
     open_findings: state.open.map((id) => {
-      const f = w.findings.filter((f) => f.system_id === systemId && f.clause_id === id && f.opened_seq <= asOfSeq).at(-1);
+      const inc = id === INCIDENT_CLAUSE ? w.incidents.filter((i) => i.system_id === systemId && i.opened_seq <= asOfSeq).at(-1) : undefined;
+      const f = inc ? { missing: `${inc.what}. Discovered ${fmtDate(inc.discovered_date)}. Follow-up: ${inc.follow_up}, owner ${inc.follow_up_owner}, due ${fmtDate(inc.due_date)}.`, review_question: null, excerpt: null, excerpt_status: "none" }
+        : w.findings.filter((f) => f.system_id === systemId && f.clause_id === id && f.opened_seq <= asOfSeq).at(-1);
       return { clause_id: id, clause_title: clauses.find((c) => c.clause_id === id)?.title ?? "", answered: state.answered.includes(id), missing: f?.missing ?? null, review_question: f?.review_question ?? null,
         excerpt: f?.excerpt ?? null, excerpt_status: f?.excerpt_status ?? "none" };
     }),
@@ -436,7 +524,7 @@ export async function createExport(x: Ctx, a: { key: string; system_id: string; 
   const snap = await buildSnapshot(x, a.system_id, a.as_of_seq, sample);
   if (!snap) throw new Fail(404, "not_found", "That entry does not belong to this record.");
   const text = JSON.stringify(snap, null, 2);
-  await x.db.run("INSERT OR IGNORE INTO exports (workspace_id, id, system_id, as_of_seq, created_by, created_at, snapshot) VALUES (?,?,?,?,?,?,?)", x.ws, a.key, a.system_id, a.as_of_seq, x.who.id, x.now, text);
-  await audit(x, "export.create", a.key, { system_id: a.system_id, as_of_seq: a.as_of_seq, sha256: await sha256Hex(text) });
+  await new Tx(x).run("INSERT INTO exports (workspace_id, id, system_id, as_of_seq, created_by, created_at, snapshot) VALUES (?,?,?,?,?,?,?)", x.ws, a.key, a.system_id, a.as_of_seq, x.who.id, x.now, text)
+    .audit("export.create", a.key, { system_id: a.system_id, as_of_seq: a.as_of_seq, sha256: await sha256Hex(text) }).commit();
   return { id: a.key, created_at: x.now, reused: false };
 }
