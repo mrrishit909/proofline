@@ -56,6 +56,10 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   const regKey = useRef(newKey());
   const polling = useRef(false);
 
+  // Safari does not focus a button when it is clicked, so the native dialog cannot be relied on to return focus: do it by name.
+  const OPENER = { register: "register", retention: "addret", reopen: "reopen" } as const;
+  const closeDialog = () => { if (!dialog) return; const id = OPENER[dialog]; setDialog(null); setTimeout(() => document.getElementById(id)?.focus(), 0); };
+
   const e = d.entries.find((x) => x.seq === sel);
   const inClient = (x: Entry) => client === "all" || sysOf(x.system_id).org_id === client;
 
@@ -243,8 +247,8 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   );
 
   const registerModal = (
-    <Modal open={dialog === "register"} onClose={() => setDialog(null)} labelledBy="reg-h">
-      <RegisterForm sample={d.sample_registration} org={orgName(me.org_id ?? "")} recorded={session!.analysis_mode === "recorded"} today={session!.today} cancel={() => setDialog(null)}
+    <Modal open={dialog === "register"} onClose={closeDialog} labelledBy="reg-h">
+      <RegisterForm sample={d.sample_registration} org={orgName(me.org_id ?? "")} recorded={session!.analysis_mode === "recorded"} today={session!.today} cancel={closeDialog}
         submit={(f) => { setDialog(null); let id = ""; void act("register", async () => {
           const r = await api<{ system: System; seq?: number }>("/api/systems", "POST", { idempotency_key: regKey.current, ...f }); id = r.system.id; setClient("all"); return r.seq;
         }, () => `System registered. Reading the vendor note against policy version ${current?.version}.`).then(() => { if (id) void propose(id); }); }} />
@@ -508,18 +512,18 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
       </div>
 
       {registerModal}
-      <Modal open={dialog === "retention"} onClose={() => setDialog(null)} labelledBy="ret-h">
-        <RetentionForm today={session!.today} cancel={() => setDialog(null)}
+      <Modal open={dialog === "retention"} onClose={closeDialog} labelledBy="ret-h">
+        <RetentionForm today={session!.today} cancel={closeDialog}
           submit={(f) => { setDialog(null); void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/evidence`, "POST", { version: sys.version, kind: "retention_statement", ...f })).seq,
             `Retention statement filed. Retention period is now ${f.period}.`); }} />
       </Modal>
-      <Modal open={dialog === "reopen"} onClose={() => setDialog(null)} labelledBy="reo-h">
+      <Modal open={dialog === "reopen"} onClose={closeDialog} labelledBy="reo-h">
         <form method="dialog" onSubmit={(ev) => { ev.preventDefault(); const reason = String(new FormData(ev.currentTarget).get("reason")).trim(); setDialog(null);
           void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/reopen`, "POST", { version: sys.version, reason })).seq, "Review reopened. The earlier decision is kept as recorded."); }}>
           <h2 id="reo-h">Reopen this review</h2>
           <p className="hint">Reopening adds an entry to the history. The earlier decision stays exactly as it was recorded.</p>
           <label>Reason <input name="reason" required maxLength={120} placeholder="for example: vendor changed its storage region" autoComplete="off" /></label>
-          <div className="row"><button className="btn quiet" type="button" onClick={() => setDialog(null)}>Cancel</button><button className="btn" type="submit">Reopen review</button></div>
+          <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">Reopen review</button></div>
         </form>
       </Modal>
     </div>
