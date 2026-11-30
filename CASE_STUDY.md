@@ -24,7 +24,7 @@ Only what was measured, all locally, on 2026-11-29:
 
 | What | Result | How |
 |---|---|---|
-| Unit and API tests | 89 passing | `npm test` |
+| Unit and API tests | 105 passing | `npm test` |
 | Browser tests | 50 passing on Chromium and WebKit, 6 skipped by design | `npm run e2e` |
 | Lighthouse, landing, mobile preset | Performance 100, accessibility 100, LCP 0.8 s, CLS 0 | `evidence/lighthouse.md`; lab, emulated, localhost |
 | Accessibility scan | No WCAG A or AA violations found by axe on any screen | `e2e/journey.spec.ts` |

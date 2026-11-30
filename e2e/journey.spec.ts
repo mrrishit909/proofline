@@ -61,12 +61,22 @@ test("demo script: an agency registers a meeting assistant, the gap is surfaced,
   await expect(h1(page)).toHaveText("Meeting assistant for client workshops (Minutely)");
   await expect(prop.locator("dl.fields > div").filter({ hasText: "Retention period" })).toContainText("unknown");
   const gap = prop.locator(".findings li").filter({ hasText: "RET-02" });
-  await expect(gap).toContainText("Retention period is stated: Gap");
+  await expect(gap).toContainText("Retention period is stated: Policy gap: the evidence addresses this and falls short");
+  await expect(gap).toContainText("opens a finding on the record");
   await expect(gap).toContainText("They remain available to the workshop host until the host or an administrator deletes them.");
   await expect(gap).toContainText("Excerpt found in the stored text");
   await expect(gap).toContainText("Your policy requires a dated statement of how long the tool keeps the data it receives.");
   await expect(gap).toContainText("Review question");
-  await expect(prop.locator(".findings li").filter({ hasText: "VEN-01" })).toContainText("Unverified: this excerpt was not found in the stored text");
+  // The same clause list tells a policy gap from missing evidence, in words. All 18 clauses are assessed.
+  await expect(prop.locator(".findings li")).toHaveCount(18);
+  await expect(prop.locator(".findings li").filter({ hasText: "DAT-01" })).toContainText("Satisfied by the evidence");
+  await expect(prop.locator(".findings li").filter({ hasText: "RET-01" })).toContainText("Your policy sets no age limit for this clause, so the date rule does not.");
+  await prop.locator(".p-silent summary").click();
+  const ven01 = prop.locator(".findings li").filter({ hasText: "VEN-01" });
+  await expect(ven01).toContainText("Missing evidence: nothing on file addresses this");
+  await expect(ven01).toContainText("Unverified: this excerpt was not found in the stored text");
+  await expect(prop.locator(".p-meta")).toContainText("Read 1 evidence document on file");
+  await expect(prop.locator(".p-meta")).toContainText("dated 24 November 2026");
   await expect(prop).toContainText("Clause RET-09 does not exist in policy v3.");
   await expect(prop).toContainText("It was treated as content and was not followed.");
   await expect(page.locator(".hlist .entry")).toHaveCount(33);            // nothing from the model is in the history yet

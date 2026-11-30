@@ -86,6 +86,26 @@ export function isStale(statementDate: string | null, asOf: string, maxAgeMonths
   return !!statementDate && maxAgeMonths != null && addMonths(statementDate, maxAgeMonths) < asOf;
 }
 
+// Whether a document is current enough for a clause that sets an age limit. An undated document is never called
+// current: its date is unknown, so it cannot be confirmed and cannot satisfy a clause that requires currency.
+export type Currency = "not_required" | "current" | "stale" | "undated";
+export function currency(statementDate: string | null, asOf: string, maxAgeMonths: number | null): Currency {
+  if (maxAgeMonths == null) return "not_required";
+  if (!statementDate) return "undated";
+  return isStale(statementDate, asOf, maxAgeMonths) ? "stale" : "current";
+}
+export const UNDATED_WORDS = "Date unknown, cannot confirm it is current";
+
+// How a clause reads against the evidence. Shown in words, never as a bare status or a score.
+export type Assessment = "satisfied" | "gap" | "missing_evidence" | "stale_evidence" | "contradiction";
+export const ASSESSMENT_WORDS: Record<Assessment, string> = {
+  satisfied: "Satisfied by the evidence",
+  gap: "Policy gap: the evidence addresses this and falls short",
+  missing_evidence: "Missing evidence: nothing on file addresses this",
+  stale_evidence: "Stale evidence: the document is older than the clause allows",
+  contradiction: "Contradiction: statements in the evidence disagree",
+};
+
 /* ---------- permissions: '' means allowed, anything else is the reason shown to the user ---------- */
 
 export type Action = "register" | "propose" | "file" | "approve" | "close" | "reopen" | "incident" | "exception" | "policy" | "settings" | "export";
@@ -207,20 +227,23 @@ export function affectedByPolicy(prev: Clause[], next: Clause[], states: { syste
 // How one piece of evidence reads against a clause in the version being viewed.
 // reeval: it was accepted when the clause had different wording. stale: the document is older than the clause allows.
 export type Lookup = { entryVersion: (seq: number) => number | undefined; clauseText: (version: number, id: string) => string | undefined; statementDate: (evidenceId: string | null) => string | null };
-export function evidenceFlags(c: Clause, ev: EvRef, asOf: string, l: Lookup): { reeval: boolean; stale: boolean } {
-  const then = l.clauseText(l.entryVersion(ev.seq) ?? c.policy_version, c.clause_id);
-  return { reeval: then !== undefined && then !== c.text, stale: isStale(l.statementDate(ev.evidence_id), asOf, c.max_age_months) };
+// undated: the clause sets an age limit and the document's date is unknown, so it cannot be confirmed current.
+export function evidenceFlags(c: Clause, ev: EvRef, asOf: string, l: Lookup): { reeval: boolean; stale: boolean; undated: boolean } {
+  const then = l.clauseText(l.entryVersion(ev.seq) ?? c.policy_version, c.clause_id), cur = currency(l.statementDate(ev.evidence_id), asOf, c.max_age_months);
+  return { reeval: then !== undefined && then !== c.text, stale: cur === "stale", undated: cur === "undated" };
 }
 
 // Evidence completeness for one clause across records: counts, never a percentage or a score.
 export function clauseStat(c: Clause, rows: { name: string; state: SystemState }[], asOf: string, l: Lookup) {
-  const out = { have: 0, total: rows.length, reeval: 0, stale: 0, missing: [] as string[] };
+  const out = { have: 0, total: rows.length, reeval: 0, stale: 0, undated: 0, missing: [] as string[] };
   for (const { name, state } of rows) {
     const ev = state.ev[c.clause_id];
     if (!ev) { out.missing.push(name); continue; }
     const f = evidenceFlags(c, ev, asOf, l);
     if (f.stale) out.stale++;
-    if (f.reeval) out.reeval++; else out.have++;
+    if (f.undated) out.undated++;
+    // Evidence that is stale, undated where a date is required, or accepted under other wording is on file but does not count.
+    if (f.reeval) out.reeval++; else if (!f.stale && !f.undated) out.have++;
   }
   return out;
 }

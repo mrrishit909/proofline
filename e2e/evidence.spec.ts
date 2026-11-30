@@ -40,7 +40,7 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]] as cons
     await shot("proposal");
     if (w === 1440 || w === 390) {
       await page.getByRole("button", { name: "Accept the proposal into the record" }).click();
-      await expect(page.locator(".findings")).toContainText("RET-02");
+      await expect(page.locator(".record .status")).toContainText("Finding open");
       await page.getByRole("button", { name: /Export a redacted packet/ }).click();
       await page.getByRole("link", { name: "Open printable packet" }).click();
       await expect(page.getByRole("heading", { level: 1 })).toContainText("Minutely");

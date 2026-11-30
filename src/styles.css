@@ -243,6 +243,8 @@ select{min-height:44px;padding:6px 32px 6px 12px;border:1px solid var(--margin);
 .proposal .fields div{grid-template-columns:140px minmax(0,1fr)}
 .p-meta{font-size:15px;line-height:22px;color:var(--margin);margin-bottom:12px}
 .p-note{color:var(--unknown)}
+.p-silent{margin-top:8px;border-bottom:1px solid var(--rule)}
+.p-silent summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--seal);font-weight:600;font-size:15px;text-decoration:underline;text-underline-offset:3px}
 .p-box{border:1px solid var(--unknown);border-left-width:4px;padding:12px 16px;margin-top:16px;font-size:15px;line-height:22px}
 .p-box p+p{margin-top:4px}
 .p-box b{color:var(--unknown)}

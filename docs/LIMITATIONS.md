@@ -28,6 +28,8 @@ Stated plainly. This is a fixture-mode build that has never been deployed and ha
 
 ## Known weak points
 
+- A proposal reads whole documents newest first up to 24,000 characters. Anything beyond that is named as left out, not summarized.
+- On acceptance, clauses assessed as missing evidence do not each open a finding (a new record would open a dozen). They show as not evidenced in the policy index. Only gaps, contradictions, stale evidence, and missing evidence for a clause tied to an unknown field open one.
 - Redaction is literal: member names who are not reviewers, and any line with an email address or phone number. A person named in free text who is not a member, on a line without contact details, is not caught.
 - Changing the workspace time zone affects new entries only; there is no warning that earlier days were recorded under another zone.
 - The proposal job's own rows (job, proposal) are not written in one transaction. Every write of history is.

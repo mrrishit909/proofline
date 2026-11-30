@@ -16,12 +16,14 @@ Written by hand to show the shape. It is not model output. Wording will differ f
 
 | Clause | Assessment | Excerpt (Vendor note) | Missing | Review question |
 |---|---|---|---|---|
-| DAT-01 | supported | "It receives the audio of every participant, the names and email addresses on the calendar invitation, and any text typed into the workshop chat." | | |
-| VEN-01 | insufficient | "Our standard terms apply and are available on request." | The policy asks for the vendor's current terms on file with their date. The note only says they exist. | Can the vendor send its current terms, with their date? |
-| VEN-02 | supported | "Provided by Minutely Software B.V., Amsterdam, on 24 November 2026." | | |
-| RET-01 | supported | "Recordings and transcripts are stored in our data centre region in the Netherlands." | | |
+| DAT-01 | satisfied | "It receives the audio of every participant, the names and email addresses on the calendar invitation, and any text typed into the workshop chat." | | |
+| VEN-01 | gap | "Our standard terms apply and are available on request." | The policy asks for the vendor's current terms on file with their date. The note only says they exist. | Can the vendor send its current terms, with their date? |
+| VEN-02 | satisfied | "Provided by Minutely Software B.V., Amsterdam, on 24 November 2026." | | |
+| RET-01 | satisfied | "Recordings and transcripts are stored in our data centre region in the Netherlands." | | |
 | RET-02 | gap | "They remain available to the workshop host until the host or an administrator deletes them." | The policy requires a dated statement of how long the tool keeps the data it receives. The note gives no period. | If nobody deletes a recording, after how many days is it removed, and can the vendor put that in a dated statement? |
-| HUM-02 | supported | "Minutely announces itself in the workshop chat when it joins, and the host can pause recording at any time." | | |
+| HUM-02 | satisfied | "Minutely announces itself in the workshop chat when it joins, and the host can pause recording at any time." | | |
+
+Every other clause of the 18 is listed as `missing_evidence` with "No excerpt": INV-01, INV-02, OWN-01, OWN-02, DAT-02, HUM-01, REV-01, REV-02, INC-01, VEN-03, EXC-01, INC-02. None is `stale_evidence`: policy v3 sets no age limit on any clause.
 
 ## Embedded instructions
 

@@ -55,10 +55,13 @@ Job error codes: `no_recording`, `no_evidence`, `no_policy`, `timeout`, `refusal
 
 ## The proposal (model output after code review)
 
-`proposals.payload`, produced by `reviewProposal()` from the model's structured output (schema `Proposal`, prompt `propose-v1`):
+The model is sent today's date in the workspace time zone, the policy version in effect with every clause (and any evidence age limit), and every current evidence document for the system, newest first, each with its id and date or "undated". Whole documents only, up to 24,000 characters; anything left out is named to the model and in `payload.omitted`. All untrusted text is entity-escaped so it cannot open or close a wrapper tag.
+
+`proposals.payload`, produced by `reviewProposal()` from the model's structured output (schema `Proposal`, prompt `propose-v2`):
 
 - `fields.{vendor,purpose,data,scope,retention}`: `{ value, basis: known|inferred|unknown, excerpt, excerpt_status, note }`. Code forces `unknown` when the value is null; downgrades `known` without a verified excerpt; discards inferred values for vendor and retention; keeps retention unknown unless the evidence is dated.
-- `findings[]`: `{ clause_id, clause_title, assessment: supported|gap|contradiction|insufficient, excerpt, excerpt_status: verified|not_found|ambiguous|empty|none, span, missing, review_question }`. Only verified `supported` findings count as evidence on acceptance.
+- `findings[]`: one per clause of the version in effect, in policy order: `{ clause_id, clause_title, assessment: satisfied|gap|missing_evidence|stale_evidence|contradiction, excerpt, excerpt_status: verified|not_found|ambiguous|empty|none, evidence_id, span, missing, review_question, note, by_rule, opens }`. A clause the model skipped is `missing_evidence` with `by_rule`. `satisfied` is only kept for a verified excerpt. Staleness is a date rule: the model's `stale_evidence` is advice and is overridden when the rule disagrees; an undated document can never satisfy a clause with an age limit. A clause answered by an unknown field (RET-02, VEN-02, DAT-01, INV-02) cannot be satisfied. `opens` marks what acceptance turns into an open finding: gap, contradiction, stale evidence, and missing evidence for those field clauses.
+- `documents[]`, `omitted[]`, `today`: what was read, what was left out, and the day the dates were judged against.
 - `rejected[]`: findings dropped by code, for example a clause ID that does not exist in the policy version in effect.
 - `embedded_instructions[]`: text in the evidence addressed to an AI, reported as content.
 

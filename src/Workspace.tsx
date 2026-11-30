@@ -1,7 +1,7 @@
 // The as-of desk: review history, the record sheet and the plum policy index. Selecting a history entry
 // redraws the record and the index as they stood after that entry. Every action appends an entry.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { type Clause, type Decision, type Entry, FIELDS, INCIDENT_CLAUSE, type Lookup, type Member, type System, added, cannot, clauseStat, daysBetween, decisionsAt, dueWords, evidenceFlags, fmtDate,
+import { ASSESSMENT_WORDS, type Clause, type Decision, type Entry, FIELDS, UNDATED_WORDS, INCIDENT_CLAUSE, type Lookup, type Member, type System, added, cannot, clauseStat, daysBetween, decisionsAt, dueWords, evidenceFlags, fmtDate,
   localParts, monthOf, pendingRequest, reworded, stateAt, approvalBlock } from "../worker/rules";
 import { ApiError, api, newKey, useApi, useMedia, type Job, type ProposalRow, type Workspace as Data } from "./api";
 import { Failure, Wordmark, navigate, useApp } from "./main";
@@ -365,6 +365,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
                   <span className="mono">{id}</span>
                   <span>
                     <b>{clause(id)?.title}</b>: {inc ? "incident open" : answered ? "evidence filed, waiting for a reviewer to accept it" : decision?.exception_clause === id ? `covered by a dated exception until ${fmtDate(decision.exception_lapses_date!)}` : req ? "exception requested, waiting for a reviewer" : "not evidenced"}
+                    {!inc && f && f.assessment in ASSESSMENT_WORDS && <span className="f-more x-gap">{ASSESSMENT_WORDS[f.assessment as keyof typeof ASSESSMENT_WORDS]}</span>}
                     {inc ? <>
                       <span className="f-more">{inc.what}. Discovered {fmtDate(inc.discovered_date)}.</span>
                       <span className="f-more"><span className="label">Follow-up</span> {inc.follow_up}. Owner: {inc.follow_up_owner}. Due {fmtDate(inc.due_date)}{isLatest && <> (<span className={daysBetween(session!.today, inc.due_date) < 0 ? "x-no" : "x-ok"}>{dueWords(daysBetween(session!.today, inc.due_date))}</span>)</>}.</span>
@@ -385,13 +386,14 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
         <ul className="evlist">
           {evs.map(([id, ref]) => {
             const c = clause(id), src = d.entries.find((x) => x.seq === ref.seq)!, doc = d.evidence.find((x) => x.id === ref.evidence_id);
-            const f = c ? evidenceFlags(c, ref, e.entry_date, lookup) : { reeval: false, stale: false };
+            const f = c ? evidenceFlags(c, ref, e.entry_date, lookup) : { reeval: false, stale: false, undated: false };
             return (
               <li key={id}>
                 <span className="mono">{id}</span>
                 <span>{src.title}, {fmtDate(src.entry_date)}</span>
                 {f.reeval && <span className="re">Accepted under the <Ver v={src.policy_version} /> wording; to re-evaluate</span>}
                 {f.stale && <span className="re">Stale: the document is dated {fmtDate(doc!.statement_date!)}, more than {c!.max_age_months} months before this entry</span>}
+                {f.undated && <span className="re">{UNDATED_WORDS}. It does not count for this clause.</span>}
                 {doc && <details className="doc"><summary>Read the stored text ({doc.title}, version {doc.version}{doc.statement_date ? `, dated ${fmtDate(doc.statement_date)}` : ", undated"})</summary><p>{doc.body}</p></details>}
               </li>
             );
@@ -483,6 +485,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
                 <span className={`ct${st.have === st.total ? " full" : ""}`}><span className="vh">Evidence from </span>{st.have} of {st.total}<span className="vh"> records</span></span>
                 {st.reeval > 0 && <span className="tag">{st.reeval} to re-evaluate under v{c.policy_version}</span>}
                 {st.stale > 0 && <span className="tag">{st.stale} stale by date</span>}
+                {st.undated > 0 && <span className="tag">{st.undated} with date unknown</span>}
                 {isNew && <span className="tag">New in v{c.policy_version}</span>}
               </summary>
               <div className="body">
@@ -576,14 +579,27 @@ const Excerpt = ({ status }: { status: string }) => (status === "verified"
   ? <span className="x-ok">Excerpt found in the stored text</span>
   : status === "none" ? null : <span className="x-no">Unverified: this excerpt was not found in the stored text</span>);
 
-const ASSESS: Record<string, string> = { supported: "Supported by the evidence", gap: "Gap", contradiction: "Contradiction", insufficient: "Insufficient evidence" };
-
 function ProposalView({ p, me, sys, busy, say, accept, dismiss }: { p: ProposalRow; me: Member; sys: System; busy: string | null; say: (m: string) => void; accept: () => void; dismiss: () => void }) {
   const r = p.payload, why = cannot("propose", me, { owner_id: sys.owner_id });
-  const opens = r.findings.filter((f) => f.assessment !== "supported");
+  const opens = r.findings.filter((f) => f.opens), silent = r.findings.filter((f) => f.assessment === "missing_evidence" && !f.opens), shown = r.findings.filter((f) => !silent.includes(f));
+  const row = (f: (typeof r.findings)[number]) => (
+    <li key={f.clause_id}>
+      <span className="mono">{f.clause_id}</span>
+      <span>
+        <b>{f.clause_title}</b>: <span className={f.assessment === "satisfied" ? undefined : "x-gap"}>{ASSESSMENT_WORDS[f.assessment]}</span>
+        {f.excerpt && <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span>}
+        {f.note && <span className="f-more p-note">{f.note}</span>}
+        {f.missing && <span className="f-more"><span className="label">Missing</span> {f.missing}</span>}
+        {f.review_question && <span className="f-more"><span className="label">Review question</span> {f.review_question}</span>}
+        {f.opens && <span className="f-more"><span className="label">On acceptance</span> opens a finding on the record</span>}
+      </span>
+    </li>
+  );
   return <>
     {p.mode === "recorded" && <p className="rec-label">Recorded example, not a live analysis</p>}
-    <p className="p-meta">Read from the vendor note on file against policy <Ver v={p.policy_version} />. Nothing below is in the record until a person accepts it. Run <span className="mono">{p.run_id.slice(0, 22)}</span>, model <span className="mono">{p.model}</span>, prompt <span className="mono">{p.prompt_version}</span>.</p>
+    <p className="p-meta">Read {r.documents.length === 1 ? "1 evidence document" : `${r.documents.length} evidence documents`} on file ({r.documents.map((d) => `${d.title}, ${d.statement_date ? `dated ${fmtDate(d.statement_date)}` : "undated"}`).join("; ")}) against
+      all {r.findings.length} clauses of policy <Ver v={p.policy_version} />, as of {fmtDate(r.today)}. Nothing below is in the record until a person accepts it. Run <span className="mono">{p.run_id.slice(0, 22)}</span>, model <span className="mono">{p.model}</span>, prompt <span className="mono">{p.prompt_version}</span>.</p>
+    {r.omitted.length > 0 && <div className="p-box"><p><b>Not everything was read.</b> Left out because the evidence was too long to send whole: {r.omitted.join("; ")}.</p></div>}
     <dl className="fields">
       {FIELDS.filter(([k]) => k in r.fields).map(([k, label]) => {
         const f = r.fields[k as keyof typeof r.fields];
@@ -599,20 +615,14 @@ function ProposalView({ p, me, sys, busy, say, accept, dismiss }: { p: ProposalR
         );
       })}
     </dl>
-    <h3>Findings, mapped to your policy</h3>
-    <ul className="findings">
-      {r.findings.map((f) => (
-        <li key={f.clause_id}>
-          <span className="mono">{f.clause_id}</span>
-          <span>
-            <b>{f.clause_title}</b>: <span className={f.assessment === "supported" ? undefined : "x-gap"}>{ASSESS[f.assessment]}</span>
-            {f.excerpt ? <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span> : <span className="f-more">No excerpt: nothing in the evidence addresses this clause.</span>}
-            {f.missing && <span className="f-more"><span className="label">Missing</span> {f.missing}</span>}
-            {f.review_question && <span className="f-more"><span className="label">Review question</span> {f.review_question}</span>}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <h3>Every clause, assessed against your policy</h3>
+    <ul className="findings">{shown.map(row)}</ul>
+    {silent.length > 0 && (
+      <details className="p-silent">
+        <summary>{silent.length} more {silent.length === 1 ? "clause" : "clauses"}: missing evidence, nothing on file addresses {silent.length === 1 ? "it" : "them"} yet</summary>
+        <ul className="findings">{silent.map(row)}</ul>
+      </details>
+    )}
     {r.rejected.length > 0 && <div className="p-box"><p><b>Rejected by code, not shown as findings</b></p>{r.rejected.map((x, i) => <p key={i}>{x.reason}</p>)}</div>}
     {r.embedded_instructions.length > 0 && <div className="p-box"><p><b>The note contains text addressed to an automated reviewer.</b> It was treated as content and was not followed.</p>
       {r.embedded_instructions.map((x, i) => <p key={i}><q>{x.excerpt}</q> <Excerpt status={x.excerpt_status} /></p>)}</div>}
