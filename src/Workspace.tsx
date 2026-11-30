@@ -1,0 +1,618 @@
+// The as-of desk: review history, the record sheet and the plum policy index. Selecting a history entry
+// redraws the record and the index as they stood after that entry. Every action appends an entry.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { type Clause, type Decision, type Entry, FIELDS, type Lookup, type Member, type System, added, cannot, clauseStat, decisionsAt, evidenceFlags, fmtDate, monthOf, reworded,
+  stateAt, approvalBlock } from "../worker/rules";
+import { ApiError, api, newKey, useApi, useMedia, type Job, type ProposalRow, type Workspace as Data } from "./api";
+import { Failure, Wordmark, navigate, useApp } from "./main";
+import { Act, Mark, Modal, Ver, byline, when } from "./parts";
+
+type WsData = Data & { sample_registration: { name: string; description: string; statement_date: string } | null };
+const JOB_ERRORS: Record<string, string> = {
+  no_recording: "No recorded example exists for this text, and live analysis is not available in this workspace.",
+  no_key: "Live analysis is not configured on the server.", timeout: "The analysis timed out. Nothing was added to the record.",
+  refusal: "The model declined to answer. Nothing was added to the record.", truncated: "The model's answer was cut off. Nothing was added to the record.",
+  malformed: "The model's answer did not match the expected format. Nothing was added to the record.", cap_reached: "The analysis budget for this product is used up.",
+  kill_switch: "Live analysis is switched off.", no_evidence: "This record has no tool description on file to read.",
+};
+const jobError = (code: string | null) => JOB_ERRORS[code ?? ""] ?? "The analysis failed. Nothing was added to the record.";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+
+export function Workspace({ url }: { url: URL }) {
+  const w = useApi<WsData>("/api/workspace");
+  if (w.data) return <Desk d={w.data} reload={w.reload} url={url} />;
+  return (
+    <div className="plain">
+      <header className="plain-top"><Wordmark label="Proofline, back to the opening page" /></header>
+      <main id="main" className="plain-body">{w.error ? <Failure error={w.error} retry={w.reload} /> : <p className="state-load" aria-busy="true">Loading the review history</p>}</main>
+    </div>
+  );
+}
+
+function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url: URL }) {
+  const { session, say, reload: reloadSession } = useApp();
+  const me = session!.member, demo = session!.workspace.kind === "demo";
+  const phone = useMedia("(max-width:767px)"), sheetMode = useMedia("(max-width:1023px)");
+  const name = (id: string | null) => d.members.find((m) => m.id === id)?.display_name ?? "Not recorded";
+  const sysOf = (id: string) => d.systems.find((s) => s.id === id)!;
+  const orgName = (id: string) => d.organizations.find((o) => o.id === id)?.name ?? "";
+
+  const fallback = useMemo(() => d.entries.findLast((e) => e.decision_id)?.seq ?? d.entries.at(-1)?.seq ?? 0, [d.entries]);
+  const [selRaw, setSel] = useState(Number(url.searchParams.get("entry")) || 0);
+  const sel = d.entries.some((e) => e.seq === selRaw) ? selRaw : fallback;
+  const [client, setClient] = useState("all");
+  const [view, setViewState] = useState<"record" | "timeline">("record");
+  const [flash, setFlash] = useState(false);
+  const [sheet, setSheet] = useState(false);
+  const [dialog, setDialog] = useState<null | "register" | "retention" | "reopen">(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<{ at: string; message: string } | null>(null);
+  const [jobErr, setJobErr] = useState<Record<string, string>>({});
+  const recordRef = useRef<HTMLElement>(null), historyRef = useRef<HTMLElement>(null), h1Ref = useRef<HTMLHeadingElement>(null);
+  const openIndexRef = useRef<HTMLButtonElement>(null), closeIndexRef = useRef<HTMLButtonElement>(null), changedRef = useRef<HTMLElement>(null);
+  const scrollPos = useRef({ record: 0, timeline: 0 });
+  const focusAfter = useRef<"h1" | "entry" | "changed" | null>(null);
+  const regKey = useRef(newKey());
+  const polling = useRef(false);
+
+  const e = d.entries.find((x) => x.seq === sel);
+  const inClient = (x: Entry) => client === "all" || sysOf(x.system_id).org_id === client;
+
+  /* ---------- selection, focus and the phone's two views ---------- */
+  const setView = (v: "record" | "timeline", quiet = false) => {
+    if (v === view) return;
+    scrollPos.current[view] = (view === "record" ? recordRef : historyRef).current?.scrollTop ?? 0;
+    setViewState(v);
+    if (!quiet) say(v === "record" ? "Record shown." : "Timeline shown.");
+  };
+  const closeSheet = (returnFocus = true) => { if (!sheet) return; setSheet(false); if (returnFocus) setTimeout(() => openIndexRef.current?.focus(), 0); };
+  const select = (seq: number, from: "list" | "jump" = "jump") => {
+    setSel(seq); setFlash(true); setErr(null);
+    navigate(`/workspace?entry=${seq}`, true);
+    focusAfter.current = phone || from === "jump" ? "h1" : "entry";
+    if (phone) { scrollPos.current.record = 0; setView("record", true); }
+    closeSheet(false);
+    const x = d.entries.find((y) => y.seq === seq);
+    if (x) say(`Showing ${sysOf(x.system_id).name} as it stood on ${fmtDate(x.entry_date)}, policy version ${x.policy_version}.`);
+  };
+  useLayoutEffect(() => {
+    if (phone) (view === "record" ? recordRef : historyRef).current!.scrollTop = scrollPos.current[view];
+  }, [view, phone]);
+  useLayoutEffect(() => {
+    const t = focusAfter.current;
+    focusAfter.current = null;
+    const cur = document.querySelector<HTMLElement>(".entry[aria-current=true]");
+    if (t === "h1") { if (recordRef.current) recordRef.current.scrollTop = 0; h1Ref.current?.focus({ preventScroll: true }); cur?.scrollIntoView({ block: "nearest" }); }
+    else if (t === "entry") cur?.focus();
+    else if (t === "changed") changedRef.current?.focus();
+  }, [sel, d]);
+  useEffect(() => {   // first paint: the open entry is in view and the record title has focus
+    document.querySelector(".entry[aria-current=true]")?.scrollIntoView({ block: "center" });
+    h1Ref.current?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => { if (!sheetMode) setSheet(false); }, [sheetMode]);
+  useEffect(() => { if (sheet) closeIndexRef.current?.focus(); }, [sheet]);
+  useEffect(() => {
+    const f = (ev: globalThis.KeyboardEvent) => { if (ev.key === "Escape" && sheet) closeSheet(); };
+    addEventListener("keydown", f);
+    return () => removeEventListener("keydown", f);
+  });
+
+  /* ---------- actions: each one is a request, a reload, then the new entry selected ---------- */
+  const act = async (at: string, f: () => Promise<number | void>, done: string | (() => string)) => {
+    if (busy) return;
+    setBusy(at); setErr(null);
+    try {
+      const seq = await f();
+      await reload();
+      if (typeof seq === "number") { setSel(seq); setFlash(true); navigate(`/workspace?entry=${seq}`, true); focusAfter.current = "h1"; if (phone) { scrollPos.current.record = 0; setView("record", true); } }
+      say(typeof done === "string" ? done : done());
+    } catch (x) {
+      const m = x instanceof ApiError ? x.message : "Something went wrong. Nothing was changed.";
+      setErr({ at, message: m }); say(m);
+      if (x instanceof ApiError && x.status === 409) await reload();   // someone else got there first: show what they did
+    } finally { setBusy(null); }
+  };
+  const pollJob = async (id: string) => {
+    for (let i = 0; i < 150; i++) {
+      const { job } = await api<{ job: Job }>(`/api/jobs/${id}`);
+      if (job.status !== "queued" && job.status !== "running") return job;
+      await sleep(600);
+    }
+    throw new ApiError(0, "still_running", "The analysis is still running. Reload the page to check on it.");
+  };
+  const propose = async (systemId: string) => {
+    if (polling.current) return;
+    polling.current = true; setBusy("propose"); setJobErr((x) => ({ ...x, [systemId]: "" }));
+    try {
+      const r = await api<{ job: Job }>(`/api/systems/${systemId}/proposal`, "POST", { idempotency_key: newKey() });
+      await reload();
+      const job = await pollJob(r.job.id);
+      await reload();
+      say(job.status === "reviewable" ? "The proposal is ready to review. Nothing has been added to the record yet." : jobError(job.error));
+    } catch (x) {
+      const m = x instanceof ApiError ? x.message : "The analysis could not be started.";
+      setJobErr((y) => ({ ...y, [systemId]: m })); say(m);
+      await reload();
+    } finally { polling.current = false; setBusy(null); }
+  };
+  // A job found in flight after a refresh is picked up again.
+  useEffect(() => {
+    const j = d.jobs.find((x) => x.status === "queued" || x.status === "running");
+    if (!j || polling.current) return;
+    polling.current = true;
+    void pollJob(j.id).catch(() => null).finally(() => { polling.current = false; void reload(); });
+  }, [d.jobs]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const reviewer = d.members.find((m) => m.role === "reviewer"), reader = d.members.find((m) => m.role === "reader");
+  const actAs = async (m: Member | undefined) => {
+    if (!m || m.id === me.id || busy) return;
+    setBusy("actor");
+    try {
+      await api("/api/demo/actor", "POST", { member_id: m.id });
+      await reloadSession();
+      const why = cannot("approve", m, { owner_id: e ? sysOf(e.system_id).owner_id : undefined });
+      say(`Acting as ${m.display_name}, ${m.role}. ${why || "You can approve records awaiting review."}`);
+    } catch (x) { say((x as ApiError).message); } finally { setBusy(null); }
+  };
+
+  const draft = d.policy_versions.find((v) => v.status === "draft");
+  const current = d.policy_versions.filter((v) => v.status === "in_effect").at(-1);
+  const clausesOf = (v: number) => d.clauses.filter((c) => c.policy_version === v);
+  const lookup: Lookup = useMemo(() => {
+    const ver = new Map(d.entries.map((x) => [x.seq, x.policy_version])), text = new Map(d.clauses.map((c) => [`${c.policy_version}|${c.clause_id}`, c.text])), date = new Map(d.evidence.map((x) => [x.id, x.statement_date]));
+    return { entryVersion: (s) => ver.get(s), clauseText: (v, id) => text.get(`${v}|${id}`), statementDate: (id) => (id ? date.get(id) ?? null : null) };
+  }, [d]);
+
+  /* ---------- pieces of the screen ---------- */
+  const sys = e ? sysOf(e.system_id) : null;
+  const roleBar = demo && (
+    <div className="who">
+      <p className="who-l" id="who-l"><span className="label">Acting as</span> <span className="who-n">{me.display_name}{sys && me.role === "owner" && me.id !== sys.owner_id ? ", owner of another record" : ""}</span></p>
+      <div className="seg" role="group" aria-labelledby="who-l">
+        {([["Owner", sys ? d.members.find((m) => m.id === sys.owner_id) : d.members.find((m) => m.role === "owner"), !!sys && me.id === sys.owner_id], ["Reviewer", reviewer, me.role === "reviewer"], ["Reader", reader, me.role === "reader"]] as const)
+          .map(([label, m, on]) => <button key={label} type="button" aria-pressed={on} aria-disabled={busy === "actor"} onClick={() => void actAs(m)}>{label}</button>)}
+      </div>
+    </div>
+  );
+
+  const rows = d.entries.filter(inClient).slice().reverse();   // newest first
+  const onListKey = (ev: KeyboardEvent) => {
+    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+    const bs = [...document.querySelectorAll<HTMLElement>(".entry")], i = bs.indexOf(document.activeElement as HTMLElement);
+    if (i < 0) return;
+    ev.preventDefault();
+    bs[i + (ev.key === "ArrowDown" ? 1 : -1)]?.focus();
+  };
+  let month = "";
+  const history = (
+    <section className="pane history" ref={historyRef} aria-labelledby="h-h">
+      <div className="h-head">
+        <h2 id="h-h">Review history</h2>
+        <div className="field">
+          <label htmlFor="client">Client</label>
+          <select id="client" value={client} onChange={(ev) => {
+            const c = ev.target.value; setClient(c);
+            const shown = d.entries.filter((x) => c === "all" || sysOf(x.system_id).org_id === c);
+            if (e && c !== "all" && sysOf(e.system_id).org_id !== c && shown.length) { setSel(shown.at(-1)!.seq); navigate(`/workspace?entry=${shown.at(-1)!.seq}`, true); }
+            say(`${plural(shown.length, "entry", "entries")} shown.`);
+          }}>
+            <option value="all">All clients ({plural(d.systems.length, "system")})</option>
+            {d.organizations.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+        </div>
+        <p className="hcount">{plural(rows.length, "entry", "entries")}, newest first. Times appear only where recorded (UTC).{demo && " Sample data: AI-suggested entries are a recorded example, not a live analysis."}</p>
+        <Act id="register" quiet why={cannot("register", me)} ok={`Registered as ${me.display_name}, owner at ${orgName(me.org_id ?? "")}.`} busy={!!busy} announce={say}
+          onClick={() => { regKey.current = newKey(); setDialog("register"); }}>Register a system</Act>
+        {err?.at === "register" && <p className="err" role="alert">{err.message}</p>}
+      </div>
+      {rows.length === 0 && <p className="none pad">No entries for this client yet.</p>}
+      <ol className="hlist" onKeyDown={onListKey}>
+        {rows.map((x) => {
+          const m = monthOf(x.entry_date), head = m !== month, s = sysOf(x.system_id);
+          month = m;
+          return [
+            head && <li key={`m-${m}`} className="month label">{m}</li>,
+            <li key={x.seq}>
+              <button type="button" className="entry" aria-current={x.seq === sel} onClick={() => select(x.seq, "list")}>
+                <span className="n" aria-hidden="true">{x.seq}</span>
+                <span>
+                  <span className="t">{x.title}</span>
+                  <span className="sys">{s.name}{client === "all" ? `, ${orgName(s.org_id)}` : ""}</span>
+                  <span className="b">{byline(x, name(x.actor_id))}</span>
+                  <span className="d">{when(x)} · policy <Ver v={x.policy_version} /></span>
+                  <Mark e={x} name={name(x.actor_id)} />
+                  {x.origin === "rule" && <span className="flag">Re-evaluation due; earlier approval unchanged</span>}
+                </span>
+              </button>
+            </li>,
+          ];
+        })}
+      </ol>
+    </section>
+  );
+
+  const bar = (
+    <header className="bar" inert={sheet}>
+      <Wordmark label="Proofline, back to the opening page" />
+      <span className="sp" />
+      {roleBar}
+      <button className="btn quiet open-index" type="button" ref={openIndexRef} aria-haspopup="dialog" onClick={() => setSheet(true)}>Index <Ver v={current?.version ?? 0} /></button>
+    </header>
+  );
+
+  const registerModal = (
+    <Modal open={dialog === "register"} onClose={() => setDialog(null)} labelledBy="reg-h">
+      <RegisterForm sample={d.sample_registration} org={orgName(me.org_id ?? "")} recorded={session!.analysis_mode === "recorded"} today={session!.today} cancel={() => setDialog(null)}
+        submit={(f) => { setDialog(null); let id = ""; void act("register", async () => {
+          const r = await api<{ system: System; seq?: number }>("/api/systems", "POST", { idempotency_key: regKey.current, ...f }); id = r.system.id; setClient("all"); return r.seq;
+        }, () => `System registered. Reading the vendor note against policy version ${current?.version}.`).then(() => { if (id) void propose(id); }); }} />
+    </Modal>
+  );
+
+  if (!e || !sys) return (
+    <div className="workspace">
+      {bar}
+      <main id="main" className="panes" data-view="timeline">{history}<section className="pane record"><div className="sheet"><h1 tabIndex={-1} ref={h1Ref}>No records yet</h1><p className="none">Register the first system to start its review history.</p></div></section></main>
+      {registerModal}
+    </div>
+  );
+
+  const state = stateAt(d.entries, sel, sys.id)!, last = d.entries.findLast((x) => x.system_id === sys.id)!.seq, isLatest = sel === last, nowState = stateAt(d.entries, last, sys.id)!;
+  const pv = d.policy_versions.find((v) => v.version === e.policy_version)!;
+  const { current: decision, superseded } = decisionsAt(d.decisions, sys.id, sel);
+  const reEntry = d.entries.findLast((x) => x.system_id === sys.id && x.origin === "rule");
+  const clauses = clausesOf(e.policy_version), clause = (id: string) => clauses.find((c) => c.clause_id === id) ?? d.clauses.findLast((c) => c.clause_id === id);
+  const diff = (c: Clause, was: Clause | undefined) => (
+    <div className="diff" key={c.clause_id}>
+      <p className="id">{c.clause_id} {c.title}</p>
+      {was && <p className="was">Was (<Ver v={was.policy_version} />): {was.text}</p>}
+      <p>Now (<Ver v={c.policy_version} />): {c.text}</p>
+    </div>
+  );
+  const changedIn = (v: number) => { const prev = clausesOf(v - 1), next = clausesOf(v); return { prev, next, ids: reworded(prev, next), fresh: added(prev, next) }; };
+
+  const decisionCard = (x: Decision, standing: boolean, by: Decision | undefined) => (
+    <div className={`decision${standing ? "" : " past"}`} key={x.id}>
+      <p className="k">{x.kind}<small>{when({ entry_date: x.decided_date, entry_time: x.decided_time })}</small></p>
+      <dl>
+        <div><dt>Approved by</dt><dd>{name(x.decided_by)}, reviewer</dd></div>
+        <div><dt>Owner</dt><dd>{x.owner_name}</dd></div>
+        <div><dt>Policy in effect</dt><dd><Ver v={x.policy_version} />, effective {fmtDate(x.policy_effective_date)}</dd></div>
+        <div><dt>Review due</dt><dd>{fmtDate(x.review_due_date)}</dd></div>
+        <div className="wide"><dt>Scope</dt><dd>{x.scope}</dd></div>
+        {x.exception_clause && <div className="wide"><dt>Exception</dt><dd><span className="mono">{x.exception_clause}</span>: {x.exception_reason} Lapses {fmtDate(x.exception_lapses_date!)}.</dd></div>}
+      </dl>
+      {by && <p className="kept">Superseded by the decision of {fmtDate(by.decided_date)}. Kept exactly as it was recorded.</p>}
+    </div>
+  );
+
+  // The Claude step for this record: a job in flight, a proposal waiting for a person, or a failure. Never shown on a past state.
+  const proposal = d.proposals.find((p) => p.system_id === sys.id);
+  const job = d.jobs.find((j) => (JSON.parse(j.input) as { system_id?: string }).system_id === sys.id);
+  const running = job && (job.status === "queued" || job.status === "running");
+  const failed = jobErr[sys.id] || (job && !proposal && (job.status === "failed" || job.status === "cancelled") ? (job.status === "cancelled" ? "The analysis was cancelled. Nothing was added to the record." : jobError(job.error)) : "");
+  const whyPropose = cannot("propose", me, { owner_id: sys.owner_id });
+  const claudeStep = isLatest && (running || proposal || failed || nowState.status === "Registered") && (
+    <section className="proposal" aria-labelledby="prop-h">
+      <h2 id="prop-h">Proposed inventory entry</h2>
+      {running ? <>
+        <p className="state-load" aria-busy="true">Reading the vendor note against policy <Ver v={current!.version} /></p>
+        <button className="btn quiet" type="button" onClick={() => void act("propose", async () => { await api(`/api/jobs/${job.id}/cancel`, "POST"); }, "The analysis was cancelled.")}>Cancel</button>
+      </> : proposal ? <ProposalView p={proposal} me={me} sys={sys} busy={busy} say={say}
+        accept={() => void act("proposal", async () => (await api<{ seq: number }>(`/api/proposals/${proposal.id}/accept`, "POST", { version: sys.version })).seq, `Proposal accepted by ${me.display_name}. It is now in the history, marked AI-suggested.`)}
+        dismiss={() => void act("proposal", async () => { await api(`/api/proposals/${proposal.id}/dismiss`, "POST"); }, "Proposal dismissed. Nothing was added to the record.")} />
+        : <>
+          {failed ? <div className="failure" role="alert"><p><b>The analysis did not produce a result.</b> {failed}</p></div> : <p className="none">No proposal has been made for this record yet.</p>}
+          <Act id="propose" why={whyPropose} ok={session!.analysis_mode === "recorded" ? "Replays the recorded example. It only matches the sample vendor note, unchanged." : "Runs a live analysis."} busy={!!busy} announce={say} onClick={() => void propose(sys.id)}>
+            {busy === "propose" ? "Reading the vendor note" : failed ? "Try again" : "Read the vendor note against the policy"}</Act>
+        </>}
+      {err?.at === "proposal" && <p className="err" role="alert">{err.message}</p>}
+    </section>
+  );
+
+  const findingOf = (id: string) => d.findings.filter((f) => f.system_id === sys.id && f.clause_id === id && f.opened_seq <= sel).at(-1);
+  const evs = Object.entries(state.ev).sort((a, b) => a[1].seq - b[1].seq);
+  const packets = d.exports.filter((x) => x.system_id === sys.id);
+  const whyApprove = cannot("approve", me, { owner_id: sys.owner_id, filed_by: d.entries.filter((x) => x.system_id === sys.id && x.seq > (decision?.entry_seq ?? 0) && x.evidence_id && x.actor_id).map((x) => x.actor_id!) });
+  const canFile = nowState.fields.retention[1] === "unknown" || nowState.reeval != null;
+
+  const record = (
+    <section className="pane record" ref={recordRef} aria-labelledby="rec-h">
+      <div className="sheet">
+        <p className="eyebrow"><span>{orgName(sys.org_id)}</span><span className="mono">{sys.record_no}</span></p>
+        <h1 id="rec-h" tabIndex={-1} ref={h1Ref}>{state.fields.system[0] ?? sys.name}</h1>
+        <div className="asof">
+          <p className="when">As it stood on {when(e)}</p>
+          <p>Policy in effect then: <Ver v={pv.version} />, effective {fmtDate(pv.effective_date!)}</p>
+          <p>After entry {e.seq}: {e.title}. {isLatest ? "This is the latest entry for this record." : "Later entries exist."}</p>
+          {!isLatest && <button className="btn quiet" type="button" onClick={() => select(last)}>Go to latest entry</button>}
+        </div>
+        <p className="status">Status at this entry: <b className={state.status === "Re-evaluation due" ? "re" : undefined}>{state.status}</b></p>
+
+        {claudeStep}
+
+        <h2>{superseded.length ? "Decisions" : "Decision"}</h2>
+        {!decision ? <p className="none">No decision had been recorded at this entry.</p> : <>
+          {decisionCard(decision, true, undefined)}
+          {superseded.slice().reverse().map((x, i, all) => decisionCard(x, false, i === 0 ? decision : all[i - 1]))}
+          {state.status === "Reopened" && <p className="kept">The review was reopened later. The decision above is kept exactly as it was recorded.</p>}
+        </>}
+        {/* A later policy version never rewrites an earlier approval: say so wherever the two meet. */}
+        {decision && reEntry && (sel < reEntry.seq || state.reeval != null) && (() => {
+          const ch = changedIn(reEntry.policy_version), mine = ch.next.filter((c) => ch.ids.includes(c.clause_id) && nowState.ev[c.clause_id]);
+          return (
+            <div className="notice">
+              <p><b>{sel >= reEntry.seq ? <>Marked for re-evaluation under policy v{reEntry.policy_version}.</> : <>Later: policy v{reEntry.policy_version} took effect on {fmtDate(reEntry.entry_date)} and this record was marked for re-evaluation.</>}</b>{" "}
+                The approval above was made under <Ver v={decision.policy_version} /> and is not changed or backdated. What changed for this record:</p>
+              {mine.map((c) => diff(c, ch.prev.find((p) => p.clause_id === c.clause_id)))}
+            </div>
+          );
+        })()}
+
+        <h2>Inventory entry</h2>
+        <dl className="fields" key={sel}>
+          {FIELDS.map(([key, label]) => {
+            const [v, kind] = state.fields[key], ch = !!e.changes && key in e.changes;
+            return (
+              <div key={key} className={ch && flash ? "chg" : undefined}>
+                <dt>{label}</dt>
+                <dd>
+                  <span className={`val ${kind}`}>{v ?? "unknown"}</span>
+                  {kind === "unknown" ? key === "retention" && <span className="kind">no dated retention statement on file</span> : <span className="kind">{kind}</span>}
+                  {ch && <span className="chgtag">Changed in this entry</span>}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+
+        <h2>Open findings</h2>
+        {state.open.length === 0 ? <p className="none">None at this entry.</p> : (
+          <ul className="findings">
+            {state.open.map((id) => {
+              const f = findingOf(id), answered = state.answered.includes(id);
+              return (
+                <li key={id}>
+                  <span className="mono">{id}</span>
+                  <span>
+                    <b>{clause(id)?.title}</b>: {answered ? "evidence filed, waiting for a reviewer to accept it" : decision?.exception_clause === id ? "covered by a dated exception" : "not evidenced"}
+                    {f?.missing && <span className="f-more">{f.missing}</span>}
+                    {f?.excerpt && <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span>}
+                    {f?.review_question && <span className="f-more"><span className="label">Review question</span> {f.review_question}</span>}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <h2>Evidence on file ({plural(evs.length, "clause")})</h2>
+        <ul className="evlist">
+          {evs.map(([id, ref]) => {
+            const c = clause(id), src = d.entries.find((x) => x.seq === ref.seq)!, doc = d.evidence.find((x) => x.id === ref.evidence_id);
+            const f = c ? evidenceFlags(c, ref, e.entry_date, lookup) : { reeval: false, stale: false };
+            return (
+              <li key={id}>
+                <span className="mono">{id}</span>
+                <span>{src.title}, {fmtDate(src.entry_date)}</span>
+                {f.reeval && <span className="re">Accepted under the <Ver v={src.policy_version} /> wording; to re-evaluate</span>}
+                {f.stale && <span className="re">Stale: the document is dated {fmtDate(doc!.statement_date!)}, more than {c!.max_age_months} months before this entry</span>}
+                {doc && <details className="doc"><summary>Read the stored text ({doc.title}, version {doc.version}{doc.statement_date ? `, dated ${fmtDate(doc.statement_date)}` : ", undated"})</summary><p>{doc.body}</p></details>}
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="actions">
+          {!isLatest ? <p className="none">You are reading a past state. Changes are made on the latest entry.</p> : <>
+            {canFile && <Act id="addret" quiet why={cannot("file", me, { owner_id: sys.owner_id })} ok={`Filed as ${name(sys.owner_id)}, owner.`} busy={!!busy} announce={say} onClick={() => setDialog("retention")}>
+              {nowState.fields.retention[1] === "unknown" ? "Add a dated retention statement" : "File a newer retention statement"}</Act>}
+            {nowState.status === "Awaiting review" && <Act id="approve" why={whyApprove || approvalBlock(nowState)} ok={`Recorded as ${me.display_name}, reviewer, dated ${fmtDate(session!.today)}. Closes ${nowState.open.length ? nowState.open.join(", ") : "no findings"}.`} busy={!!busy} announce={say}
+              onClick={() => void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/decision`, "POST", { version: sys.version })).seq, () => `Approved under policy version ${current!.version} by ${me.display_name}.`)}>
+              {busy === "record" ? "Recording the decision" : <>Accept the evidence and approve under policy v{current!.version}</>}</Act>}
+            {nowState.status === "Approved" && <Act id="reopen" quiet why={cannot("reopen", me, { owner_id: sys.owner_id })} ok="Adds an entry. The decision above stays exactly as recorded." busy={!!busy} announce={say} onClick={() => setDialog("reopen")}>Reopen this review</Act>}
+            {!canFile && nowState.status !== "Awaiting review" && nowState.status !== "Approved" && <p className="none">{nowState.open.length ? `Not ready for review: ${plural(nowState.open.length, "finding")} open.` : "Nothing to do on this record right now."}</p>}
+          </>}
+          <Act id="export" quiet why={cannot("export", me, { owner_id: sys.owner_id })} ok={`A fixed copy of this record as of entry ${e.seq}. Names of people who are not reviewers, and contact details, are removed by rule.`} busy={!!busy} announce={say}
+            onClick={() => void act("record", async () => { await api("/api/exports", "POST", { idempotency_key: newKey(), system_id: sys.id, as_of_seq: sel }); }, "Redacted packet created. Links to open and download it are below the export button.")}>
+            Export a redacted packet as of this entry</Act>
+          {err?.at === "record" && <p className="err" role="alert">{err.message}</p>}
+          {packets.length > 0 && (
+            <ul className="packets" aria-label="Packets for this record">
+              {packets.map((x) => (
+                <li key={x.id}>
+                  <span>Packet as of entry {x.as_of_seq}, created {fmtDate(x.created_at.slice(0, 10))} at {x.created_at.slice(11, 16)}</span>
+                  <a href={`/packet/${x.id}`} onClick={(ev) => { ev.preventDefault(); navigate(`/packet/${x.id}`); }}>Open printable packet</a>
+                  <a href={`/api/exports/${x.id}/json`} download>Download JSON</a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+
+  /* ---------- policy index, as of the selected entry ---------- */
+  const indexRows = d.systems.filter((s) => client === "all" || s.org_id === client).map((s) => ({ name: s.name, state: stateAt(d.entries, sel, s.id)! })).filter((r) => r.state);
+  const latestChange = current && current.version > 1 ? changedIn(current.version) : null;
+  const reEntries = current ? d.entries.filter((x) => x.origin === "rule" && x.policy_version === current.version) : [];
+  const draftChange = draft ? changedIn(draft.version) : null;
+  const ids = (list: string[]) => list.map((id, i) => <span key={id}>{i > 0 && ", "}<span className="mono">{id}</span></span>);
+  const index = (
+    <aside className={`index on-plum${sheet ? " open" : ""}`} aria-labelledby="i-h" {...(sheet ? { role: "dialog", "aria-modal": true } : {})}>
+      <div className="i-head">
+        <h2 id="i-h">Policy index</h2>
+        <button className="btn quiet close-index" type="button" ref={closeIndexRef} onClick={() => closeSheet()}>Close</button>
+      </div>
+      <p className="i-asof">Shown as of entry {e.seq}, {fmtDate(e.entry_date)}: policy <Ver v={pv.version} />, effective {fmtDate(pv.effective_date!)}.
+        {current && pv.version < current.version && <span className="then"> Policy now in effect: <Ver v={current.version} />.</span>}</p>
+      {draft && draftChange && (
+        <div className="switch">
+          <p><b>Draft <Ver v={draft.version} /></b> rewords {plural(draftChange.ids.length, "clause")} ({ids(draftChange.ids)}) and adds {draftChange.fresh.length} ({ids(draftChange.fresh)}).</p>
+          <Act id="putv" why={cannot("policy", me)} ok="Takes effect today. Records evidenced against a reworded clause are marked for re-evaluation by rule. No earlier approval changes." busy={!!busy} announce={say}
+            onClick={() => { let n = 0; void act("index", async () => { n = (await api<{ affected: unknown[] }>(`/api/policy/${draft.version}/effect`, "POST", {})).affected.length; focusAfter.current = "changed"; },
+              () => `Policy version ${draft.version} is in effect. ${plural(n, "record")} marked for re-evaluation. Earlier approvals are unchanged.`); }}>
+            {busy === "index" ? "Putting it into effect" : <>Put v{draft.version} into effect</>}</Act>
+          {err?.at === "index" && <p className="err" role="alert">{err.message}</p>}
+        </div>
+      )}
+      {/* Collapsed by default so the clause list stays above the fold (design review item 5). */}
+      {!draft && latestChange && current && (
+        <details className="switch changed">
+          <summary ref={changedRef}><span className="s-t">What changed in <Ver v={current.version} /></span>
+            <span className="s-n">{latestChange.ids.length} reworded · {latestChange.fresh.length} new · {plural(reEntries.length, "record")} to re-evaluate</span></summary>
+          <p>In effect from {fmtDate(current.effective_date!)}, put into effect by {name(current.put_in_effect_by)}. Entries before that keep the version they were made under.</p>
+          {latestChange.next.filter((c) => latestChange.ids.includes(c.clause_id)).map((c) => diff(c, latestChange.prev.find((p) => p.clause_id === c.clause_id)))}
+          <div className="diff"><p className="id">New clauses</p>{latestChange.next.filter((c) => latestChange.fresh.includes(c.clause_id)).map((c) => <p key={c.clause_id}><span className="mono">{c.clause_id}</span> {c.title}</p>)}</div>
+          <div className="diff"><p className="id">{plural(reEntries.length, "record")} marked for re-evaluation by Policy rule</p><p className="was">Their earlier approvals are unchanged.</p></div>
+          <div className="affected">{reEntries.map((x) => <button key={x.seq} type="button" onClick={() => select(x.seq)}>{sysOf(x.system_id).name}, {orgName(sysOf(x.system_id).org_id)}</button>)}</div>
+        </details>
+      )}
+      <p className="label i-count">{plural(clauses.length, "clause")} · records with evidence</p>
+      <div className="clauses">
+        {clauses.map((c) => {
+          const st = clauseStat(c, indexRows, e.entry_date, lookup), isNew = latestChange?.fresh.includes(c.clause_id) && c.policy_version === current?.version;
+          return (
+            <details key={c.clause_id}>
+              <summary>
+                <span className="id">{c.clause_id}</span><span>{c.title}</span>
+                <span className={`ct${st.have === st.total ? " full" : ""}`}><span className="vh">Evidence from </span>{st.have} of {st.total}<span className="vh"> records</span></span>
+                {st.reeval > 0 && <span className="tag">{st.reeval} to re-evaluate under v{c.policy_version}</span>}
+                {st.stale > 0 && <span className="tag">{st.stale} stale by date</span>}
+                {isNew && <span className="tag">New in v{c.policy_version}</span>}
+              </summary>
+              <div className="body">
+                <p>{c.text}</p>
+                {st.missing.length > 0 && <p><b>No evidence from:</b> {st.missing.join("; ")}</p>}
+              </div>
+            </details>
+          );
+        })}
+      </div>
+      <p className="i-foot">Illustrative policy pack, written for this sample.{" "}
+        {demo && <button type="button" aria-disabled={!!busy} onClick={() => void act("index", async () => { await api("/api/demo/reset", "POST"); setSel(0); setClient("all"); setJobErr({}); navigate("/workspace", true); focusAfter.current = "h1"; closeSheet(false); }, "Sample restored to its starting state.")}>Reset sample data</button>}</p>
+    </aside>
+  );
+
+  return (
+    <div className="workspace">
+      {bar}
+      <main id="main" className="panes" data-view={view} inert={sheet}>{history}{record}</main>
+      {index}
+      <div className="viewsw" role="group" aria-label="Show" inert={sheet}>
+        <button type="button" aria-pressed={view === "record"} onClick={() => setView("record")}>Record</button>
+        <button type="button" aria-pressed={view === "timeline"} onClick={() => setView("timeline")}>Timeline</button>
+      </div>
+
+      {registerModal}
+      <Modal open={dialog === "retention"} onClose={() => setDialog(null)} labelledBy="ret-h">
+        <RetentionForm today={session!.today} cancel={() => setDialog(null)}
+          submit={(f) => { setDialog(null); void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/evidence`, "POST", { version: sys.version, kind: "retention_statement", ...f })).seq,
+            `Retention statement filed. Retention period is now ${f.period}.`); }} />
+      </Modal>
+      <Modal open={dialog === "reopen"} onClose={() => setDialog(null)} labelledBy="reo-h">
+        <form method="dialog" onSubmit={(ev) => { ev.preventDefault(); const reason = String(new FormData(ev.currentTarget).get("reason")).trim(); setDialog(null);
+          void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/reopen`, "POST", { version: sys.version, reason })).seq, "Review reopened. The earlier decision is kept as recorded."); }}>
+          <h2 id="reo-h">Reopen this review</h2>
+          <p className="hint">Reopening adds an entry to the history. The earlier decision stays exactly as it was recorded.</p>
+          <label>Reason <input name="reason" required maxLength={120} placeholder="for example: vendor changed its storage region" autoComplete="off" /></label>
+          <div className="row"><button className="btn quiet" type="button" onClick={() => setDialog(null)}>Cancel</button><button className="btn" type="submit">Reopen review</button></div>
+        </form>
+      </Modal>
+    </div>
+  );
+}
+
+const Excerpt = ({ status }: { status: string }) => (status === "verified"
+  ? <span className="x-ok">Excerpt found in the stored text</span>
+  : status === "none" ? null : <span className="x-no">Unverified: this excerpt was not found in the stored text</span>);
+
+const ASSESS: Record<string, string> = { supported: "Supported by the evidence", gap: "Gap", contradiction: "Contradiction", insufficient: "Insufficient evidence" };
+
+function ProposalView({ p, me, sys, busy, say, accept, dismiss }: { p: ProposalRow; me: Member; sys: System; busy: string | null; say: (m: string) => void; accept: () => void; dismiss: () => void }) {
+  const r = p.payload, why = cannot("propose", me, { owner_id: sys.owner_id });
+  const opens = r.findings.filter((f) => f.assessment !== "supported");
+  return <>
+    {p.mode === "recorded" && <p className="rec-label">Recorded example, not a live analysis</p>}
+    <p className="p-meta">Read from the vendor note on file against policy <Ver v={p.policy_version} />. Nothing below is in the record until a person accepts it. Run <span className="mono">{p.run_id.slice(0, 22)}</span>, model <span className="mono">{p.model}</span>, prompt <span className="mono">{p.prompt_version}</span>.</p>
+    <dl className="fields">
+      {FIELDS.filter(([k]) => k in r.fields).map(([k, label]) => {
+        const f = r.fields[k as keyof typeof r.fields];
+        return (
+          <div key={k}>
+            <dt>{label}</dt>
+            <dd>
+              <span className={`val ${f.basis}`}>{f.value ?? "unknown"}</span><span className={`kind ${f.basis}`}>{f.basis === "unknown" ? "not stated in the evidence" : f.basis}</span>
+              {f.excerpt && <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span>}
+              {f.note && <span className="f-more p-note">{f.note}</span>}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+    <h3>Findings, mapped to your policy</h3>
+    <ul className="findings">
+      {r.findings.map((f) => (
+        <li key={f.clause_id}>
+          <span className="mono">{f.clause_id}</span>
+          <span>
+            <b>{f.clause_title}</b>: <span className={f.assessment === "supported" ? undefined : "x-gap"}>{ASSESS[f.assessment]}</span>
+            {f.excerpt ? <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span> : <span className="f-more">No excerpt: nothing in the evidence addresses this clause.</span>}
+            {f.missing && <span className="f-more"><span className="label">Missing</span> {f.missing}</span>}
+            {f.review_question && <span className="f-more"><span className="label">Review question</span> {f.review_question}</span>}
+          </span>
+        </li>
+      ))}
+    </ul>
+    {r.rejected.length > 0 && <div className="p-box"><p><b>Rejected by code, not shown as findings</b></p>{r.rejected.map((x, i) => <p key={i}>{x.reason}</p>)}</div>}
+    {r.embedded_instructions.length > 0 && <div className="p-box"><p><b>The note contains text addressed to an automated reviewer.</b> It was treated as content and was not followed.</p>
+      {r.embedded_instructions.map((x, i) => <p key={i}><q>{x.excerpt}</q> <Excerpt status={x.excerpt_status} /></p>)}</div>}
+    <div className="p-actions">
+      <Act id="accept" why={why} ok={`Adds ${1 + opens.length} entries to the history, marked "AI-suggested, accepted by ${me.display_name}". Opens ${opens.length ? opens.map((f) => f.clause_id).join(", ") : "no findings"}. Unknown fields stay unknown.`} busy={!!busy} announce={say} onClick={accept}>
+        {busy === "proposal" ? "Saving" : "Accept the proposal into the record"}</Act>
+      {!why && <button className="btn quiet" type="button" aria-disabled={!!busy} onClick={() => { if (!busy) dismiss(); }}>Dismiss</button>}
+    </div>
+  </>;
+}
+
+function RegisterForm({ sample, org, recorded, today, cancel, submit }: { sample: WsData["sample_registration"]; org: string; recorded: boolean; today: string; cancel: () => void;
+  submit: (f: { name: string; description: string; statement_date: string | null }) => void }) {
+  const send = (ev: FormEvent<HTMLFormElement>) => {
+    ev.preventDefault();
+    const f = new FormData(ev.currentTarget);
+    submit({ name: String(f.get("name")).trim(), description: String(f.get("description")).trim(), statement_date: String(f.get("date")) || null });
+  };
+  return (
+    <form method="dialog" onSubmit={send} className="wide-form">
+      <h2 id="reg-h">Register a system for {org}</h2>
+      <p className="hint">You supply the tool description. Fields the description does not state are recorded as "unknown", never filled in.</p>
+      <label>System name <input name="name" required maxLength={120} defaultValue={sample?.name} autoComplete="off" /></label>
+      <label>Tool description or vendor note <textarea name="description" required minLength={20} maxLength={8000} rows={9} defaultValue={sample?.description} /></label>
+      <label>Date on the note, if it has one <input name="date" type="date" max={today} defaultValue={sample?.statement_date} /></label>
+      {recorded && <p className="hint"><b>Recorded example, not a live analysis.</b> With the sample note unchanged, the next step replays a recorded model output through the same checks a live one gets. Edited text has no recording and the step will say so.</p>}
+      <div className="row"><button className="btn quiet" type="button" onClick={cancel}>Cancel</button><button className="btn" type="submit">Register and read the note</button></div>
+    </form>
+  );
+}
+
+function RetentionForm({ today, cancel, submit }: { today: string; cancel: () => void; submit: (f: { period: string; statement_date: string; source: string }) => void }) {
+  const send = (ev: FormEvent<HTMLFormElement>) => {
+    ev.preventDefault();
+    const f = new FormData(ev.currentTarget);
+    submit({ period: String(f.get("period")).trim(), statement_date: String(f.get("date")), source: String(f.get("source")).trim() });
+  };
+  return (
+    <form method="dialog" onSubmit={send}>
+      <h2 id="ret-h">Add a dated retention statement</h2>
+      <p className="hint">The retention period stays "unknown" until a statement with a date is on file. A reviewer then accepts or questions it.</p>
+      <label>Retention period <input name="period" required maxLength={60} placeholder="for example: 90 days" autoComplete="off" /></label>
+      <label>Date on the statement <input name="date" type="date" required max={today} /></label>
+      <label>Where it comes from <input name="source" required maxLength={60} placeholder="for example: vendor email" autoComplete="off" /></label>
+      <div className="row"><button className="btn quiet" type="button" onClick={cancel}>Cancel</button><button className="btn" type="submit">File statement</button></div>
+    </form>
+  );
+}
+

@@ -388,8 +388,10 @@ describe("redacted packet", () => {
     for (const gone of ["Tobias", "Rennick", "Philippa", "Lionel", "Ferreira", "minutely.example", "harrowfinch.example", "+31 20", "555 0142"]) expect(text, gone).not.toContain(gone);
     expect(text).not.toMatch(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
     expect(p.fields.find((f: { key: string }) => f.key === "contact").value).toBe("[contact details redacted]");
-    expect(p.evidence.find((e: { clause_id: string }) => e.clause_id === "RET-01").document.body).toContain("Recordings and transcripts are stored in our data centre region in the Netherlands.\n");
-    expect(p.evidence.find((e: { clause_id: string }) => e.clause_id === "RET-01").document.body).toContain("[contact details redacted]");
+    const note = p.documents.find((x: { id: string }) => x.id === p.evidence.find((e: { clause_id: string }) => e.clause_id === "RET-01").document_id);
+    expect(note.body).toContain("Recordings and transcripts are stored in our data centre region in the Netherlands.\n");
+    expect(note.body).toContain("[contact details redacted]");
+    expect(p.documents.map((x: { title: string }) => x.title)).toEqual([`Vendor note for ${recorded.input.name}`, "Retention statement: 90 days"]);
     // The reviewer stays named: an approval has to say who made it.
     expect(text).toContain("Imogen Adeyemi-Clarke");
 
@@ -418,7 +420,7 @@ describe("redacted packet", () => {
     await w.call("POST", "/api/exports", s.cookie, { idempotency_key: key("f-v4"), system_id: F, as_of_seq: seq });
     const ven03 = async (k: string) => (await w.call("GET", `/api/exports/${key(k)}`, s.cookie)).json.snapshot.evidence.find((e: { clause_id: string }) => e.clause_id === "VEN-03");
     expect(await ven03("f-v3")).toMatchObject({ reeval: false, stale: false });
-    expect(await ven03("f-v4")).toMatchObject({ reeval: true, stale: true, document: { statement_date: "2025-06-30" } });
+    expect(await ven03("f-v4")).toMatchObject({ reeval: true, stale: true, document_id: "ev-15" });
   });
 });
 

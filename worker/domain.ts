@@ -416,8 +416,10 @@ export async function buildSnapshot(x: Ctx, systemId: string, asOfSeq: number, s
     evidence: Object.entries(state.ev).sort((a, b) => a[1].seq - b[1].seq).map(([id, ref]) => {
       const c = clauses.find((c) => c.clause_id === id), e = w.entries.find((e) => e.seq === ref.seq)!, doc = w.evidence.find((v) => v.id === ref.evidence_id);
       return { clause_id: id, clause_title: c?.title ?? "", entry: e.seq, entry_title: e.title, entry_date: e.entry_date, ...(c ? evidenceFlags(c, ref, at.entry_date, lookup) : { reeval: false, stale: false }),
-        document: doc ? { title: doc.title, version: doc.version, statement_date: doc.statement_date, body: doc.body } : null };
+        document_id: doc?.id ?? null };
     }),
+    // Each stored document appears once, however many clauses it evidences.
+    documents: w.evidence.filter((v) => Object.values(state.ev).some((r) => r.evidence_id === v.id)).map((v) => ({ id: v.id, title: v.title, version: v.version, statement_date: v.statement_date, source: v.source, body: v.body })),
     policy: { version: pv.version, effective_date: pv.effective_date, clauses: clauses.map((c) => ({ clause_id: c.clause_id, title: c.title, text: c.text, evidenced: !!state.ev[c.clause_id] })) },
     history: mine.map((e) => ({ entry: e.seq, date: e.entry_date, time: e.entry_time, title: e.title, by: e.origin === "rule" ? "Policy rule" : member(e.actor_id)?.display_name ?? "Not recorded",
       role: e.origin === "rule" ? null : member(e.actor_id)?.role ?? null, mark: mark(e), ai_source: e.ai_source, policy_version: e.policy_version, status: e.status })),
