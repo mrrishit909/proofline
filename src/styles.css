@@ -85,11 +85,11 @@ h1:focus{outline:none}
 /* ============ LANDING ============ */
 .landing{display:grid;grid-template-columns:minmax(0,1fr) 440px;min-height:100vh}
 .l-paper{padding:40px 72px 56px;display:flex;flex-direction:column}
-.l-top{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:44px}
+.l-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 16px;min-height:44px}
 .wordmark,.bar .btn{white-space:nowrap;flex:none}
 .wordmark{display:inline-flex;align-items:center;min-height:44px;font-weight:700;font-size:21px;letter-spacing:-.01em;color:var(--ink);text-decoration:none}
 .wordmark i{font-style:normal;color:var(--seal)}
-a.go{font-weight:600;min-height:44px;display:inline-flex;align-items:center}
+a.go{font-weight:600;min-height:44px;display:inline-flex;align-items:center;white-space:nowrap}
 .l-record{margin-top:72px}
 .l-date{font-weight:300;font-size:88px;line-height:88px;letter-spacing:-.03em;margin:16px 0 24px -4px}
 .landing h1{font-size:28px;line-height:36px;font-weight:600;max-width:24em;letter-spacing:-.005em}
@@ -128,7 +128,7 @@ a.go{font-weight:600;min-height:44px;display:inline-flex;align-items:center}
 .field label{color:var(--margin);white-space:nowrap}
 select{min-height:44px;padding:6px 32px 6px 12px;border:1px solid var(--margin);border-radius:2px;background:var(--paper) url("/chevron.svg") no-repeat right 10px center;appearance:none;-webkit-appearance:none;max-width:100%;font-size:16px;min-width:0}
 .nav{display:flex;gap:4px}
-.nav a,.menu-nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;color:var(--ink);font-weight:600;font-size:15px;text-decoration:none;border-bottom:3px solid transparent}
+.nav a,.menu-nav a{white-space:nowrap;display:inline-flex;align-items:center;min-height:44px;padding:0 12px;color:var(--ink);font-weight:600;font-size:15px;text-decoration:none;border-bottom:3px solid transparent}
 .nav a[aria-current=page]{border-bottom-color:var(--seal);color:var(--seal)}
 .nav a:hover,.menu-nav a:hover{text-decoration:underline;text-underline-offset:3px}
 .me{display:grid;min-width:0;text-align:right;line-height:18px}
@@ -142,7 +142,7 @@ select{min-height:44px;padding:6px 32px 6px 12px;border:1px solid var(--margin);
 .menu-body{position:absolute;right:0;top:calc(100% + 8px);z-index:8;width:min(340px,calc(100vw - 32px));background:var(--paper);border:1px solid var(--margin);border-top:4px solid var(--seal);padding:16px;display:grid;gap:12px;box-shadow:0 12px 32px rgba(46,20,55,.25)}
 .menu-body .seg button{flex:1}
 .menu-body .btn{width:100%}
-.menu-nav{display:none;border-top:1px solid var(--rule);padding-top:4px}
+.menu-nav{display:grid;border-top:1px solid var(--rule);padding-top:4px}
 .menu-nav a{display:flex;padding:0}
 .menu-nav a[aria-current=page]{color:var(--seal)}
 .panes{grid-column:1;grid-row:2;display:grid;grid-template-columns:400px minmax(0,1fr);min-height:0}
@@ -339,9 +339,9 @@ dialog .hint b{color:var(--unknown)}
 .clients td{padding-top:12px;padding-bottom:12px}
 .csv{margin-top:24px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
 .csv .why{margin-top:0}
-.plain-top{gap:24px}
+.plain-top{gap:0 24px;flex-wrap:wrap}
 .plain-top .sp{flex:1}
-.l-links{display:flex;gap:24px}
+.l-links{display:flex;flex-wrap:wrap;gap:0 24px}
 .pricing{max-width:calc(760px + 64px);margin:0 auto;width:100%;padding:56px 32px 96px}
 .pricing h2{font-size:21px;line-height:28px;font-weight:600;margin:48px 0 16px}
 .plan{border-top:2px solid var(--ink)}
@@ -376,6 +376,7 @@ dialog select{width:100%;background-color:#fff}
   .month{padding-left:24px}
   .entry{padding:14px 16px 14px 20px;grid-template-columns:32px minmax(0,1fr)}
   .bar.compact{gap:12px}
+  .bar.compact .nav{display:none}
   .proposal .fields div{grid-template-columns:minmax(0,1fr)}
   .proposal{padding:0 16px 20px}
   .landing{grid-template-columns:minmax(0,1fr) 380px}
@@ -407,9 +408,8 @@ dialog select{width:100%;background-color:#fff}
   body{font-size:16px}
   .bar{padding:4px 16px;gap:12px;min-height:52px}
   .wordmark{font-size:19px}
-  .bar.compact .wordmark,.bar.compact .nav,.bar.compact .sp{display:none}
+  .bar.compact .wordmark,.bar.compact .sp{display:none}
   .bar.compact .me{flex:1;text-align:left}
-  .menu-nav{display:grid}
   .sheet{display:flex;flex-direction:column}
   .sheet>*{order:10}
   .sheet>.eyebrow{order:1}.sheet>h1{order:2}.sheet>.asof{order:3}.sheet>.status{order:4}.sheet>.dec{order:5}

@@ -53,7 +53,7 @@
 .wt-id{font-weight:600;font-size:17px}
 .wt-switch{border:1px solid #6A4B78;padding:16px;display:grid;gap:12px;font-size:15px;line-height:22px;justify-items:start}
 .wt-btn{min-height:44px;padding:8px 20px;border:2px solid var(--on-plum);background:var(--on-plum);color:var(--plum);font:inherit;font-weight:600;border-radius:2px;cursor:pointer}
-@media (max-width:1023px){
+@media (max-width:1179px){
   .wt-grid{grid-template-columns:300px minmax(0,1fr)}
   .wt-policy{grid-column:1/-1}
 }

@@ -1,0 +1,7 @@
+{
+  "name": "proofline",
+  "owner": { "name": "mrrishit909" },
+  "plugins": [
+    { "name": "proofline", "source": "./", "description": "Review an AI tool's description and evidence against a policy with clause IDs." }
+  ]
+}

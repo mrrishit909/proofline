@@ -1,0 +1,40 @@
+# Limitations
+
+Stated plainly. This is a fixture-mode build that has never been deployed and has never called the Claude API.
+
+## Fixture only
+
+- Every organization, person, system, policy clause and history entry is invented (`worker/sample.ts`).
+- The "AI-suggested" entries in the seeded history were written by hand.
+- The proposal shown after registering a system is a recorded example written by hand. It matches only the sample vendor note, unchanged. Any other text ends with "no recording".
+- No evaluation of model quality exists: no labeled corpus, no measured rate of missed gaps or unsupported findings, no measured review time.
+
+## Written but never exercised
+
+- The live path through `worker/meter.ts` (token counting, reservation, settlement) is typechecked and its ledger arithmetic is unit tested, but no request has been sent. Token counts in `evidence/scale.md` are assumptions.
+- `scripts/deploy.sh` has been syntax-checked only.
+- The CI workflow has not run on GitHub.
+- The Claude Code plugin manifest passes `claude plugin validate`; installing it from the marketplace has not been tried.
+
+## Missing
+
+- Sign-in for pilot customers, invitations and a way to create a non-demo workspace.
+- Evidence intake beyond a dated retention statement; file upload.
+- Editing a policy or drafting a new version in the interface. Version 4 is seeded as a draft.
+- Paging of the history: a workspace is read whole and capped at 2000 entries.
+- More than one open incident per record.
+- Deleting a single customer's data from the interface (see `docs/DEPLOYMENT.md` for the manual path).
+- Email, notifications, billing. The price is a hypothesis and nothing is on sale.
+
+## Known weak points
+
+- Redaction is literal: member names who are not reviewers, and any line with an email address or phone number. A person named in free text who is not a member, on a line without contact details, is not caught.
+- Changing the workspace time zone affects new entries only; there is no warning that earlier days were recorded under another zone.
+- The proposal job's own rows (job, proposal) are not written in one transaction. Every write of history is.
+- The per-visitor cap on pilot requests keys on the `CF-Connecting-IP` header; locally every visitor is "unknown" and shares one allowance.
+- The social image is referenced by a relative URL; some link previewers need an absolute one, which can only be set after a deploy.
+- On phones the record view hides the "After entry N" sentence so the decision fits the first screen.
+
+## Not verified
+
+Screen readers, real Safari, real devices, browser text-only zoom, print output on paper, behaviour on D1 itself (tests use node:sqlite and local D1), performance from a deployed origin.

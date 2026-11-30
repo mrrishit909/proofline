@@ -646,8 +646,8 @@ describe("pilot interest", () => {
 describe("indexing", () => {
   it("only the marketing routes may be indexed", async () => {
     const w = world(), s = await w.start();
-    for (const p of ["/", "/pricing"]) { const r = await w.call("GET", p); expect(r.status).toBe(200); expect(r.res.headers.get("x-robots-tag")).toBeNull(); }
-    for (const p of ["/workspace", "/inbox", "/clients", "/packet/abc"]) expect((await w.call("GET", p)).res.headers.get("x-robots-tag")).toBe("noindex");
+    for (const p of ["/", "/pricing", "/walkthrough"]) { const r = await w.call("GET", p); expect(r.status).toBe(200); expect(r.res.headers.get("x-robots-tag")).toBeNull(); }
+    for (const p of ["/workspace", "/inbox", "/clients", "/settings", "/packet/abc"]) expect((await w.call("GET", p)).res.headers.get("x-robots-tag")).toBe("noindex");
     expect((await w.call("GET", "/api/session", s.cookie)).res.headers.get("x-robots-tag")).toBe("noindex");
     expect((await w.call("GET", "/")).res.headers.get("content-security-policy")).toMatch(/default-src 'self'/);
   });

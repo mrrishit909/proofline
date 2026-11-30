@@ -161,9 +161,11 @@ async function policyNow(x: Ctx) {
   const clauses = await x.db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", x.ws, pv.version);
   return { versions, pv, clauses, has: (id: string) => clauses.some((c) => c.clause_id === id), title: (id: string) => clauses.find((c) => c.clause_id === id)?.title ?? "" };
 }
-const entriesOf = async (x: Ctx, systemId?: string) => (await x.db.all<Record<string, unknown>>(
-  `SELECT seq, system_id, entry_date, entry_time, title, actor_id, origin, ai_source, policy_version, status, changes, evidence, opens, answers, closes, evidence_id, decision_id, run_id
-   FROM entries WHERE workspace_id = ?1 AND (?2 IS NULL OR system_id = ?2) ORDER BY seq`, x.ws, systemId ?? null)).map(parseEntry);
+// Two statements, not one with "? IS NULL OR": the per-record form then uses the entries_system index instead of walking the workspace.
+const ENTRY_READ = "SELECT seq, system_id, entry_date, entry_time, title, actor_id, origin, ai_source, policy_version, status, changes, evidence, opens, answers, closes, evidence_id, decision_id, run_id FROM entries";
+const entriesOf = async (x: Ctx, systemId?: string) => (systemId
+  ? await x.db.all<Record<string, unknown>>(`${ENTRY_READ} WHERE workspace_id = ? AND system_id = ? ORDER BY seq`, x.ws, systemId)
+  : await x.db.all<Record<string, unknown>>(`${ENTRY_READ} WHERE workspace_id = ? ORDER BY seq`, x.ws)).map(parseEntry);
 const stateOf = async (x: Ctx, s: System) => stateAt(await entriesOf(x, s.id), Infinity, s.id)!;
 
 /* ---------- register a system: the owner supplies the tool description ---------- */

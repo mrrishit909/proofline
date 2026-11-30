@@ -1,0 +1,6 @@
+{
+  "name": "proofline",
+  "description": "Review an AI tool's description and evidence against a policy with clause IDs: findings with verbatim excerpts, and inventory fields marked known, inferred or unknown.",
+  "version": "0.1.0",
+  "skills": "./.claude/skills/"
+}
