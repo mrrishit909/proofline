@@ -532,8 +532,55 @@ describe("exception requests", () => {
       exception_clause: "RET-02", exception_reason: "The vendor's written answer is promised for January.", exception_lapses_date: "2999-01-31", policy_version: 3, policy_effective_date: "2026-09-01" });
     expect(v.entries.at(-1).title).toBe("Approved under policy v3 with one exception (RET-02 until 31 January 2999)");
     expect(stateAt(v.entries, Infinity, E)).toMatchObject({ status: "Approved", open: ["RET-02"] });
-    // Granted once: the request is no longer pending.
+    // Granted once: the request is no longer pending, so it cannot be refused afterwards either.
+    expect((await w.call("POST", `/api/systems/${E}/exception-requests/${asked.json.request_id}/refuse`, s.cookie, { version: 3, reason: "late" })).json.error.code).toBe("no_request");
     expect((await w.call("POST", `/api/systems/${E}/decision`, s.cookie, { version: 3, exception_request_id: asked.json.request_id })).json.error.code).toBe("no_request");
+  });
+});
+
+describe("refusing an exception request", () => {
+  it("only a reviewer refuses; the request, the refusal and the open finding all stay on the record", async () => {
+    const w = world(), s = await w.start(), owner = await w.as(s.cookie, "m-marguerite"), E = "sys-e";
+    const asked = await w.call("POST", `/api/systems/${E}/exception-requests`, owner, { version: 1, clause_id: "RET-02", reason: "Vendor answer promised.", scope: "Intake line only", lapses_date: "2999-01-31" });
+    const refuse = (cookie: string, version = 2) => w.call("POST", `/api/systems/${E}/exception-requests/${asked.json.request_id}/refuse`, cookie, { version, reason: "A retention period is needed before any approval." });
+    expect((await refuse(owner)).status).toBe(403);
+    expect((await refuse(await w.as(s.cookie, "m-philippa"))).status).toBe(403);
+    expect((await refuse(s.cookie)).status).toBe(201);
+    const v = await w.ws(s.cookie);
+    expect(v.entries.at(-1)).toMatchObject({ title: "Exception refused: RET-02. A retention period is needed before any approval.", actor_id: "m-imogen", origin: "human", status: "Finding open" });
+    expect(v.exception_requests).toHaveLength(1);
+    expect(v.exception_refusals).toEqual([expect.objectContaining({ request_id: asked.json.request_id, refused_by: "m-imogen", refused_seq: v.entries.at(-1).seq })]);
+    expect(stateAt(v.entries, Infinity, E)).toMatchObject({ status: "Finding open", open: ["RET-02"], decisions: [] });
+    // Refused means no longer grantable, and not refusable twice. The owner can ask again.
+    expect((await w.call("POST", `/api/systems/${E}/decision`, s.cookie, { version: 3, exception_request_id: asked.json.request_id })).json.error.code).toBe("no_request");
+    expect((await refuse(s.cookie, 3)).json.error.code).toBe("no_request");
+    expect((await w.call("POST", `/api/systems/${E}/exception-requests`, owner, { version: 3, clause_id: "RET-02", reason: "Second try.", scope: "Intake line only", lapses_date: "2999-01-31" })).status).toBe(201);
+    expect(w.events(s.ws)).toContain("exception.refuse");
+  });
+});
+
+describe("workspace time zone setting", () => {
+  it("a reviewer changes the zone; new entries are dated in it and recorded days do not move", async () => {
+    const w = world(), s = await w.start();
+    const put = (cookie: string, time_zone: string) => w.call("PUT", "/api/workspace/settings", cookie, { time_zone });
+    expect((await put(await w.as(s.cookie, "m-tobias"), "Asia/Kolkata")).status).toBe(403);
+    expect((await put(await w.as(s.cookie, "m-philippa"), "Asia/Kolkata")).json.error.message).toMatch(/Readers can read them/);
+    expect((await put(s.cookie, "Mars/Olympus")).json.error.code).toBe("bad_time_zone");
+    const before = w.raw.prepare("SELECT seq, entry_date, entry_time FROM entries WHERE workspace_id = ? ORDER BY seq").all(s.ws);
+    const ok = await put(s.cookie, "Pacific/Kiritimati");                    // UTC+14: as far ahead of New York as a zone gets
+    expect(ok.status).toBe(200);
+    const kiritimati = localParts(new Date(), "Pacific/Kiritimati").date;
+    expect(ok.json).toEqual({ time_zone: "Pacific/Kiritimati", today: kiritimati });
+    expect((await w.call("GET", "/api/session", s.cookie)).json).toMatchObject({ time_zone: "Pacific/Kiritimati", today: kiritimati });
+    expect(w.raw.prepare("SELECT seq, entry_date, entry_time FROM entries WHERE workspace_id = ? ORDER BY seq").all(s.ws)).toEqual(before);
+    await w.call("POST", "/api/systems/sys-b/decision", s.cookie, { version: 1 });
+    const v = await w.ws(s.cookie);
+    expect(v.entries.at(-1).entry_date).toBe(kiritimati);
+    expect(v.decisions.at(-1)).toMatchObject({ decided_date: kiritimati, review_due_date: reviewDue(kiritimati) });
+    expect(kiritimati >= TODAY).toBe(true);                                   // the same instant, the same or a later calendar day
+    expect(w.events(s.ws)).toContain("workspace.time_zone");
+    // Another workspace keeps its own zone.
+    expect((await w.call("GET", "/api/session", (await w.start()).cookie)).json.time_zone).toBe("America/New_York");
   });
 });
 
@@ -576,10 +623,23 @@ describe("pilot interest", () => {
   });
   it("is capped per hour", async () => {
     const w = world();
-    for (let i = 0; i < 20; i++) expect((await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: `p${i}@example.org` })).status).toBe(201);
-    const over = await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: "one-more@example.org" });
+    const from = (i: number) => ({ "CF-Connecting-IP": `203.0.113.${i}` });
+    for (let i = 0; i < 20; i++) expect((await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: `p${i}@example.org` }, from(i))).status).toBe(201);
+    const over = await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: "one-more@example.org" }, from(99));
     expect(over.status).toBe(429);
     expect(w.raw.prepare("SELECT COUNT(*) AS n FROM pilot_interest").get()).toEqual({ n: 20 });
+  });
+  it("is capped per visitor, by a keyed hash and never the address itself", async () => {
+    const w = world(), a = { "CF-Connecting-IP": "198.51.100.7" }, b = { "CF-Connecting-IP": "198.51.100.8" };
+    for (let i = 0; i < 3; i++) expect((await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: `a${i}@example.org` }, a)).status).toBe(201);
+    const fourth = await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: "a3@example.org" }, a);
+    expect(fourth.status).toBe(429);
+    expect(fourth.json.error.message).toMatch(/You have sent several requests/);
+    expect((await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: "b0@example.org" }, b)).status).toBe(201);   // another visitor is not affected
+    const rows = w.raw.prepare("SELECT visitor_hash FROM pilot_interest").all() as { visitor_hash: string }[];
+    expect(rows).toHaveLength(4);
+    for (const r of rows) expect(r.visitor_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(w.raw.prepare("SELECT * FROM pilot_interest").all())).not.toContain("198.51.100");
   });
 });
 

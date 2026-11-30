@@ -48,7 +48,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   const [view, setViewState] = useState<"record" | "timeline">("record");
   const [flash, setFlash] = useState(false);
   const [sheet, setSheet] = useState(false);
-  const [dialog, setDialog] = useState<null | "register" | "retention" | "reopen" | "incident" | "exception" | "close">(null);
+  const [dialog, setDialog] = useState<null | "register" | "retention" | "reopen" | "incident" | "exception" | "close" | "refuse">(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<{ at: string; message: string } | null>(null);
   const [jobErr, setJobErr] = useState<Record<string, string>>({});
@@ -60,7 +60,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   const polling = useRef(false);
 
   // Safari does not focus a button when it is clicked, so the native dialog cannot be relied on to return focus: do it by name.
-  const OPENER = { register: "register", retention: "addret", reopen: "reopen", incident: "incident", exception: "reqexc", close: "closef" } as const;
+  const OPENER = { register: "register", retention: "addret", reopen: "reopen", incident: "incident", exception: "reqexc", close: "closef", refuse: "refuse" } as const;
   const closeDialog = () => { if (!dialog) return; const id = OPENER[dialog]; setDialog(null); setTimeout(() => document.getElementById(id)?.focus(), 0); };
 
   const e = d.entries.find((x) => x.seq === sel);
@@ -291,7 +291,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
     </section>
   );
 
-  const request = pendingRequest(d.exception_requests, d.decisions, sys.id, sel), requestNow = pendingRequest(d.exception_requests, d.decisions, sys.id);
+  const request = pendingRequest(d.exception_requests, d.decisions, sys.id, sel, d.exception_refusals), requestNow = pendingRequest(d.exception_requests, d.decisions, sys.id, Infinity, d.exception_refusals);
   const excepted = decisionsAt(d.decisions, sys.id, Infinity).current?.exception_clause;
   const askable = nowState.open.filter((c) => c !== INCIDENT_CLAUSE && c !== excepted && !nowState.answered.includes(c));
   const whyClose = cannot("close", me, { owner_id: sys.owner_id });
@@ -408,6 +408,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
             {requestNow && <Act id="grant" why={whyApprove} ok={`Recorded as ${me.display_name}, reviewer, dated ${fmtDate(session!.today)}, under policy v${current!.version}. ${requestNow.clause_id} excepted until ${fmtDate(requestNow.lapses_date)}. Owner: ${name(sys.owner_id)}. Scope: ${requestNow.scope}`} busy={!!busy} announce={say}
               onClick={() => void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/decision`, "POST", { version: sys.version, exception_request_id: requestNow.id })).seq, `Approved with one exception by ${me.display_name}. ${requestNow.clause_id} stays open until ${fmtDate(requestNow.lapses_date)}.`)}>
               Grant the exception and approve under policy v{current!.version}</Act>}
+            {requestNow && <Act id="refuse" quiet why={whyApprove} ok="Adds an entry in your name with your reason. The finding stays open and the owner can ask again." busy={!!busy} announce={say} onClick={() => setDialog("refuse")}>Refuse the exception request</Act>}
             {!requestNow && askable.length > 0 && <Act id="reqexc" quiet why={cannot("exception", me, { owner_id: sys.owner_id })}
               ok={`Asks a reviewer to approve with ${askable.join(" or ")} still open until a date you name.`} busy={!!busy} announce={say} onClick={() => setDialog("exception")}>Request a dated exception</Act>}
             {nowState.open.includes(INCIDENT_CLAUSE)
@@ -547,6 +548,15 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
           <p className="hint">Closing adds an entry in your name. The incident and its follow-up stay in the history.</p>
           <label>What was done <input name="note" required maxLength={200} placeholder="for example: vendor fixed the recipient list on 28 November" autoComplete="off" /></label>
           <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">Close finding</button></div>
+        </form>
+      </Modal>
+      <Modal open={dialog === "refuse"} onClose={closeDialog} labelledBy="ref-h">
+        <form method="dialog" onSubmit={(ev) => { ev.preventDefault(); const reason = String(new FormData(ev.currentTarget).get("reason")).trim(); setDialog(null); if (!requestNow) return;
+          void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/exception-requests/${requestNow.id}/refuse`, "POST", { version: sys.version, reason })).seq, `Exception request refused by ${me.display_name}. The finding stays open.`); }}>
+          <h2 id="ref-h">Refuse the exception request</h2>
+          <p className="hint">The request and your refusal both stay in the history. {requestNow ? `${requestNow.clause_id} stays open.` : ""}</p>
+          <label>Reason <input name="reason" required maxLength={300} placeholder="for example: a retention period is needed before any approval" autoComplete="off" /></label>
+          <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">Refuse request</button></div>
         </form>
       </Modal>
       <Modal open={dialog === "reopen"} onClose={closeDialog} labelledBy="reo-h">

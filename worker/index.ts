@@ -6,7 +6,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { csv, d1, newId, readSession, sha256Hex, signSession, type Session } from "./lib";
 import { type Ctx, Fail, RECORDED_LABEL, SAMPLE_REGISTRATION, type Sql, acceptProposal, approve, closeFinding, createExport, createProposalJob, dismissProposal, fileIncident, fileRetention, getJob,
-  loadWorkspace, putPolicyInEffect, registerSystem, reopen, requestException, runJob, seedDemo, wipeWorkspace } from "./domain";
+  loadWorkspace, putPolicyInEffect, refuseException, registerSystem, reopen, requestException, runJob, seedDemo, setTimeZone, wipeWorkspace } from "./domain";
 import { type Member, clientReport, fmtDate, localParts } from "./rules";
 import { PARTNER, TIME_ZONE } from "./sample";
 
@@ -19,11 +19,12 @@ const COOKIE = "pl_session";
 const DEMO_TTL_MS = 24 * 3600 * 1000;
 const MAX_DEMO_WORKSPACES = 400;   // refuse new demos beyond this until old ones expire
 const MAX_BODY = 16 * 1024;
-const APP_ROUTES = /^\/(|pricing|workspace|inbox|clients|packet\/[A-Za-z0-9_-]{1,64})$/;
-const MARKETING = /^\/(|pricing)$/;      // the only routes a crawler may index
+const APP_ROUTES = /^\/(|pricing|walkthrough|workspace|inbox|clients|settings|packet\/[A-Za-z0-9_-]{1,64})$/;
+const MARKETING = /^\/(|pricing|walkthrough)$/;      // the only routes a crawler may index
 const HEADERS = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" };
 const PILOT_PER_HOUR = 20;               // pilot-interest submissions accepted per hour, all visitors together
+const PILOT_PER_VISITOR = 3;             // and per visitor, by a keyed hash of the network address
 
 type Status = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503;
 const fail = (c: C, status: Status, code: string, message: string, extra: object = {}) => c.json({ error: { code, message, ...extra } }, status);
@@ -100,8 +101,12 @@ app.post("/api/pilot-interest", async (c) => {
   const db = d1(c.env.DB), t = now();
   const recent = await db.first<{ n: number }>("SELECT COUNT(*) AS n FROM pilot_interest WHERE at > ?", new Date(Date.now() - 3600_000).toISOString());
   if ((recent?.n ?? 0) >= PILOT_PER_HOUR) return fail(c, 429, "too_many", "Too many requests in the last hour. Try again later.");
+  // Per visitor: the address is hashed with the server secret and only the hash is kept.
+  const visitor = await sha256Hex(`${c.env.SESSION_SECRET}|${c.req.header("CF-Connecting-IP") ?? "unknown"}`);
+  const mine = await db.first<{ n: number }>("SELECT COUNT(*) AS n FROM pilot_interest WHERE visitor_hash = ? AND at > ?", visitor, new Date(Date.now() - 3600_000).toISOString());
+  if ((mine?.n ?? 0) >= PILOT_PER_VISITOR) return fail(c, 429, "too_many", "You have sent several requests in the last hour. Try again later.");
   // The same address twice is one request; the answer does not reveal whether it was already on file.
-  await db.run("INSERT INTO pilot_interest (at, email, organisation, note, consent) SELECT ?1, ?2, ?3, ?4, 1 WHERE NOT EXISTS (SELECT 1 FROM pilot_interest WHERE email = ?2)", t, b.data.email.toLowerCase(), b.data.organisation, b.data.note || null);
+  await db.run("INSERT INTO pilot_interest (at, email, organisation, note, consent, visitor_hash) SELECT ?1, ?2, ?3, ?4, 1, ?5 WHERE NOT EXISTS (SELECT 1 FROM pilot_interest WHERE email = ?2)", t, b.data.email.toLowerCase(), b.data.organisation, b.data.note || null, visitor);
   return c.json({ received: true }, 201);
 });
 
@@ -249,6 +254,16 @@ app.post("/api/systems/:id/findings/:clause/close", async (c) => {
 app.post("/api/systems/:id/exception-requests", async (c) => {
   const b = await body(c, z.object({ version: Version, clause_id: z.string().max(32), reason: Line(300), scope: Line(300), lapses_date: DateOnly }));
   return b.ok ? c.json(await requestException(ctx(c), c.req.param("id"), b.data), 201) : b.res;
+});
+
+app.post("/api/systems/:id/exception-requests/:rid/refuse", async (c) => {
+  const b = await body(c, z.object({ version: Version, reason: Line(300) }));
+  return b.ok ? c.json(await refuseException(ctx(c), c.req.param("id"), { ...b.data, request_id: c.req.param("rid") }), 201) : b.res;
+});
+
+app.put("/api/workspace/settings", async (c) => {
+  const b = await body(c, z.object({ time_zone: z.string().trim().min(1).max(64) }));
+  return b.ok ? c.json(await setTimeZone(ctx(c), b.data.time_zone)) : b.res;
 });
 
 app.post("/api/systems/:id/reopen", async (c) => {

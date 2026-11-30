@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proofline walkthrough: read a record as it stood on any date</title>
+<meta name="description" content="Self-contained walkthrough with synthetic data. It makes no network request.">
+<style>
+body{margin:0;background:#F4F0FA}
+/* Walkthrough. Scoped under .wt so the same rules work inside the app and inlined in the standalone file. */
+.wt{--plum:#2E1437;--paper:#F4F0FA;--ink:#23122B;--margin:#5E4A69;--seal:#6B2FA0;--unknown:#8A4B00;--unknown-on-plum:#F2C078;--rule:#D6CBE6;--wash:#E7DDF4;--on-plum:#EDE6F7;--on-plum-dim:#CDBEDD;
+  color:var(--ink);font:400 17px/24px "Atkinson Hyperlegible Next","Atkinson Hyperlegible",Verdana,system-ui,sans-serif;max-width:1240px;margin:0 auto;padding:40px 32px 72px;overflow-wrap:anywhere}
+.wt *{box-sizing:border-box}
+.wt h1,.wt h2,.wt p,.wt ol,.wt dl,.wt dd{margin:0;padding:0}
+.wt ol{list-style:none}
+.wt h1{font-size:44px;line-height:48px;font-weight:300;letter-spacing:-.02em;margin:8px 0 16px}
+.wt h1:focus,.wt h2:focus{outline:none}
+.wt h2{font-size:21px;line-height:28px;font-weight:600}
+.wt-label{font-size:13px;line-height:16px;letter-spacing:.06em;text-transform:uppercase;color:var(--margin);font-weight:600}
+.wt-lede{max-width:62ch;color:var(--margin);margin-bottom:32px}
+.wt-vh{position:fixed;top:0;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wt :focus-visible{outline:3px solid var(--seal);outline-offset:2px;border-radius:2px}
+.wt-policy :focus-visible{outline-color:var(--unknown-on-plum)}
+.wt-grid{display:grid;grid-template-columns:340px minmax(0,1fr) 320px;border-top:2px solid var(--ink)}
+.wt-history{border-right:1px solid var(--rule);padding:20px 0}
+.wt-history h2{padding:0 20px 12px 0}
+.wt-entry{display:grid;grid-template-columns:28px minmax(0,1fr);gap:0 8px;width:100%;text-align:left;font:inherit;color:inherit;background:none;border:0;border-left:4px solid transparent;border-top:1px solid var(--rule);padding:12px 16px 12px 8px;cursor:pointer;min-height:44px}
+.wt-entry:hover{background:#ECE5F6}
+.wt-entry[aria-current=true]{background:var(--wash);border-left-color:var(--seal)}
+.wt-entry:focus-visible{outline-offset:-3px}
+.wt-n{font-family:"Atkinson Hyperlegible Mono",ui-monospace,Menlo,Consolas,monospace;font-size:14px;color:var(--margin)}
+.wt-t{display:block;font-weight:600}
+.wt-b,.wt-d{display:block;font-size:15px;line-height:22px;color:var(--margin)}
+.wt-d{color:var(--ink)}
+.wt-mark{display:inline-flex;align-items:baseline;gap:6px;font-size:14px;line-height:20px;font-weight:600;margin-top:4px}
+.wt-mark::before{content:"";flex:none;width:9px;height:9px;border:2px solid currentColor}
+.wt-mark.human{color:var(--seal)}.wt-mark.human::before{border-radius:50%;background:currentColor}
+.wt-mark.ai{color:var(--margin)}.wt-mark.ai::before{transform:rotate(45deg) scale(.85)}
+.wt-mark.rule{color:var(--unknown)}
+.wt-record{padding:24px 32px 32px}
+.wt-record h2{font-size:28px;line-height:36px;font-weight:400;margin:8px 0 12px}
+.wt-asof{border-top:2px solid var(--ink);border-bottom:1px solid var(--rule);padding:12px 0;color:var(--margin)}
+.wt-asof b{color:var(--ink);font-weight:600}
+.wt-fields div{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 16px;padding:12px 0;border-bottom:1px solid var(--rule)}
+.wt-fields dt{font-size:13px;line-height:16px;letter-spacing:.06em;text-transform:uppercase;color:var(--margin);font-weight:600;padding-top:4px}
+.wt-fields b{font-weight:600}
+.wt-kind{font-size:13px;font-weight:600;color:var(--margin);margin-left:8px}
+.wt-amber{color:var(--unknown)}
+.wt-tag{display:block;font-size:13px;line-height:16px;font-weight:600;color:var(--seal);margin-top:2px}
+.wt-chg{animation:wt-flash 1.2s ease-out}
+@keyframes wt-flash{from{background:#DCC9F2}to{background:transparent}}
+.wt-decision{border-left:4px solid var(--seal);padding:4px 0 4px 20px;margin-top:24px;display:grid;gap:8px}
+.wt-k{font-size:28px;line-height:36px;font-weight:600}
+.wt-k small{font-size:15px;font-weight:400;color:var(--margin)}
+.wt-note{border:1px solid var(--unknown);border-left-width:4px;padding:10px 14px;font-size:15px;line-height:22px}
+.wt-note b{color:var(--unknown)}
+.wt-none{color:var(--margin);font-size:15px;margin-top:24px}
+.wt-policy{background:var(--plum);color:var(--on-plum);padding:24px;display:grid;gap:16px;align-content:start}
+.wt-dim{color:var(--on-plum-dim);font-size:15px;line-height:22px}
+.wt-amber-on{color:var(--unknown-on-plum);font-size:15px;line-height:22px;font-weight:600}
+.wt-clause{border-top:1px solid #6A4B78;border-bottom:1px solid #6A4B78;padding:12px 0;display:grid;gap:8px;font-size:15px;line-height:22px}
+.wt-id{font-weight:600;font-size:17px}
+.wt-switch{border:1px solid #6A4B78;padding:16px;display:grid;gap:12px;font-size:15px;line-height:22px;justify-items:start}
+.wt-btn{min-height:44px;padding:8px 20px;border:2px solid var(--on-plum);background:var(--on-plum);color:var(--plum);font:inherit;font-weight:600;border-radius:2px;cursor:pointer}
+@media (max-width:1023px){
+  .wt-grid{grid-template-columns:300px minmax(0,1fr)}
+  .wt-policy{grid-column:1/-1}
+}
+@media (max-width:767px){
+  .wt{font-size:16px;padding:24px 16px 56px}
+  .wt h1{font-size:28px;line-height:32px;font-weight:400}
+  .wt-grid{grid-template-columns:minmax(0,1fr)}
+  .wt-history{border-right:0;order:2}
+  .wt-record{padding:20px 0 24px;order:1}
+  .wt-policy{order:3}
+  .wt-fields div{grid-template-columns:minmax(0,1fr)}
+}
+@media (prefers-reduced-motion:reduce){.wt *{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main id="wt"></main>
+<script>
+"use strict";
+(() => {
+  // src/walkthrough/core.ts
+  var RET = "RET-02";
+  var CLAUSE = {
+    3: "A dated statement says how long the tool keeps the data it receives.",
+    4: "A dated statement says how long the tool keeps the data it receives. Recordings or transcripts that contain client personal data are kept no longer than 90 days."
+  };
+  var BASE = [
+    { n: 1, when: "22 September 2026", title: "System registered: Meeting assistant", by: "by Tobias Rennick, owner", mark: "Human", status: "Registered", retention: null, finding: false, decided: false, policy: 3 },
+    { n: 2, when: "22 September 2026", title: "Inventory entry proposed from the vendor note", by: "Suggested by AI from the vendor note", mark: "AI-suggested, accepted by Tobias Rennick", status: "Registered", retention: null, finding: false, decided: false, policy: 3 },
+    { n: 3, when: "29 September 2026", title: "Finding opened: the policy requires a retention period; the vendor note gives none", by: "Suggested by AI from clause RET-02 and the vendor note", mark: "AI-suggested, accepted by Imogen Adeyemi-Clarke", status: "Finding open", retention: null, finding: true, decided: false, policy: 3 },
+    { n: 4, when: "9 October 2026", title: "Retention statement added: 180 days (statement dated 7 October 2026)", by: "by Tobias Rennick, owner", mark: "Human", status: "Awaiting review", retention: "180 days, per vendor statement dated 7 October 2026", finding: true, decided: false, policy: 3 },
+    { n: 5, when: "14 October 2026 at 11:20", title: "Approved under policy v3", by: "by Imogen Adeyemi-Clarke, reviewer", mark: "Human", status: "Approved", retention: "180 days, per vendor statement dated 7 October 2026", finding: false, decided: true, policy: 3 }
+  ];
+  var RULE = {
+    n: 6,
+    when: "The day policy v4 took effect",
+    title: "Marked for re-evaluation: policy v4 rewords RET-02",
+    by: "by Policy rule",
+    mark: "Policy rule",
+    status: "Re-evaluation due",
+    retention: "180 days, per vendor statement dated 7 October 2026",
+    finding: false,
+    decided: true,
+    policy: 4
+  };
+  function h(tag, attrs = {}, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    for (const kid of kids) if (kid) el.appendChild(typeof kid === "string" ? document.createTextNode(kid) : kid);
+    return el;
+  }
+  function mount(root) {
+    let sel = 5, v4 = false, flash = false;
+    const live = h("p", { class: "wt-vh", role: "status", "aria-live": "polite" });
+    const list = h("ol", { class: "wt-list" });
+    const record = h("section", { class: "wt-record", "aria-labelledby": "wt-rec-h" });
+    const policy = h("aside", { class: "wt-policy", "aria-labelledby": "wt-pol-h" });
+    const say = (m) => {
+      live.textContent = "";
+      setTimeout(() => {
+        live.textContent = m;
+      }, 40);
+    };
+    const entries = () => v4 ? [...BASE, RULE] : BASE;
+    function field(label, value, changed) {
+      return h("div", changed && flash ? { class: "wt-chg" } : {}, h("dt", {}, label), h("dd", {}, ...value, changed ? h("span", { class: "wt-tag" }, "Changed in this entry") : null));
+    }
+    function draw(focus) {
+      const all = entries(), e = all.find((x) => x.n === sel), prev = all.find((x) => x.n === sel - 1);
+      list.replaceChildren(...all.slice().reverse().map((x) => {
+        const b = h(
+          "button",
+          { type: "button", class: "wt-entry", "aria-current": String(x.n === sel), "data-n": String(x.n) },
+          h("span", { class: "wt-n", "aria-hidden": "true" }, String(x.n)),
+          h(
+            "span",
+            {},
+            h("span", { class: "wt-t" }, x.title),
+            h("span", { class: "wt-b" }, x.by),
+            h("span", { class: "wt-d" }, `${x.when} \xB7 policy v${x.policy}`),
+            h("span", { class: `wt-mark ${x.mark === "Human" ? "human" : x.mark === "Policy rule" ? "rule" : "ai"}` }, x.mark)
+          )
+        );
+        b.addEventListener("click", () => select(x.n));
+        return h("li", {}, b);
+      }));
+      const later = v4 && sel === 5;
+      record.replaceChildren(
+        h("p", { class: "wt-label" }, "Harrow & Finch Creative Agency \xB7 PL-0021 \xB7 sample data, all names fictional"),
+        h("h2", { id: "wt-rec-h", tabindex: "-1" }, "Meeting assistant (Notewell Scribe)"),
+        h("p", { class: "wt-asof" }, h("b", {}, `As it stood after entry ${e.n}`), ` \xB7 ${e.when}`),
+        h(
+          "dl",
+          { class: "wt-fields" },
+          field("Status", [h("b", { class: e.status === "Re-evaluation due" ? "wt-amber" : "" }, e.status)], e.status !== prev?.status),
+          field("Retention period", [e.retention ? e.retention : h("b", { class: "wt-amber" }, "unknown"), e.retention ? h("span", { class: "wt-kind" }, "known") : h("span", { class: "wt-kind" }, "no dated statement on file")], e.retention !== (prev?.retention ?? null)),
+          field("Open finding", [e.finding ? `${RET} Retention period is stated: ${e.retention ? "evidence filed, waiting for a reviewer" : "not evidenced"}` : "None"], e.finding !== (prev?.finding ?? false))
+        ),
+        e.decided ? h(
+          "div",
+          { class: "wt-decision" },
+          h("p", { class: "wt-k" }, "Approved ", h("small", {}, "14 October 2026 at 11:20")),
+          h("p", {}, "Approved by Imogen Adeyemi-Clarke, reviewer. Owner: Tobias Rennick. Policy in effect: v3, effective 1 September 2026."),
+          e.n === 6 ? h("p", { class: "wt-note" }, h("b", {}, "Marked for re-evaluation under policy v4. "), "The approval above was made under v3 and is not changed or backdated.") : null,
+          later ? h("p", { class: "wt-note" }, h("b", {}, "Later: policy v4 took effect and this record was marked for re-evaluation. "), "This approval was made under v3 and is not changed or backdated.") : null
+        ) : h("p", { class: "wt-none" }, "No decision had been recorded at this entry.")
+      );
+      const evidence = e.n < 4 ? "No evidence on file for this clause yet." : e.policy === 4 ? "Evidence on file, accepted under the v3 wording: to re-evaluate." : "Evidence on file: the retention statement dated 7 October 2026.";
+      const sw = h("button", { type: "button", class: "wt-btn", id: "wt-switch" }, v4 ? "Reset the walkthrough" : "Put policy v4 into effect");
+      sw.addEventListener("click", () => {
+        v4 = !v4;
+        flash = false;
+        if (!v4) sel = 5;
+        draw("switch");
+        say(v4 ? "Policy version 4 is in effect. One entry was added by Policy rule. The approval of 14 October is unchanged." : "Walkthrough reset.");
+      });
+      policy.replaceChildren(
+        h("h2", { id: "wt-pol-h" }, "Policy index"),
+        h("p", { class: "wt-dim" }, `Shown as of entry ${e.n}: policy v${e.policy}.`, v4 && e.policy === 3 ? " Policy now in effect: v4." : ""),
+        h("div", { class: "wt-clause" }, h("p", { class: "wt-id" }, `${RET} Retention period is stated`), h("p", {}, CLAUSE[e.policy]), h("p", { class: e.policy === 4 ? "wt-amber-on" : "wt-dim" }, evidence)),
+        h("div", { class: "wt-switch" }, h("p", {}, v4 ? "Version 4 reworded RET-02. The rule added entry 6; it edited nothing." : "Draft v4 rewords RET-02: recordings with client personal data are kept no longer than 90 days."), sw)
+      );
+      if (focus === "entry") list.querySelector('[aria-current="true"]')?.focus();
+      if (focus === "switch") document.getElementById("wt-switch")?.focus();
+    }
+    function select(n) {
+      sel = n;
+      flash = true;
+      draw("entry");
+      const e = entries().find((x) => x.n === n);
+      say(`Showing the record as it stood after entry ${n}, ${e.when}. Status: ${e.status}. Policy version ${e.policy}.`);
+    }
+    list.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+      const bs = [...list.querySelectorAll(".wt-entry")], i = bs.indexOf(document.activeElement);
+      if (i < 0) return;
+      ev.preventDefault();
+      bs[i + (ev.key === "ArrowDown" ? 1 : -1)]?.focus();
+    });
+    root.replaceChildren(h(
+      "div",
+      { class: "wt" },
+      h("p", { class: "wt-label" }, "Walkthrough \xB7 synthetic data \xB7 no sign-in, nothing is sent anywhere"),
+      h("h1", { tabindex: "-1" }, "Read a record as it stood on any date"),
+      h("p", { class: "wt-lede" }, "Choose an entry in the history: the record and the policy are redrawn as they stood after it. Then put policy v4 into effect and choose the approval again. Arrow keys move through the history."),
+      h("div", { class: "wt-grid" }, h("section", { class: "wt-history", "aria-labelledby": "wt-his-h" }, h("h2", { id: "wt-his-h" }, "Review history"), list), record, policy),
+      live
+    ));
+    draw();
+    return () => root.replaceChildren();
+  }
+
+  // src/walkthrough/standalone.ts
+  mount(document.getElementById("wt"));
+})();
+</script>
+</body>
+</html>

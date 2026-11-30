@@ -88,7 +88,7 @@ export function isStale(statementDate: string | null, asOf: string, maxAgeMonths
 
 /* ---------- permissions: '' means allowed, anything else is the reason shown to the user ---------- */
 
-export type Action = "register" | "propose" | "file" | "approve" | "close" | "reopen" | "incident" | "exception" | "policy" | "export";
+export type Action = "register" | "propose" | "file" | "approve" | "close" | "reopen" | "incident" | "exception" | "policy" | "settings" | "export";
 export type Actor = { id: string; display_name: string; role: Role };
 export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; filed_by?: string[] } = {}): string {
   const owns = who.role === "owner" && (ctx.owner_id === undefined || ctx.owner_id === who.id);
@@ -120,6 +120,8 @@ export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; fil
       return who.role === "reader" ? "Readers cannot change a workspace. A client's owner registers its systems." : "Systems are registered by the client's owner. Switch to Owner to register one.";
     case "policy":
       return who.role === "reviewer" ? "" : `Policy versions are issued by the reviewing partner. ${who.role === "reader" ? "Readers" : "Owners"} cannot put one into effect.`;
+    case "settings":
+      return who.role === "reviewer" ? "" : `Workspace settings are changed by the reviewing partner. ${who.role === "reader" ? "Readers" : "Owners"} can read them.`;
     case "reopen":
       if (who.role === "reviewer" || owns) return "";
       return who.role === "reader" ? "Readers cannot reopen a review." : `${notYours} Its owner or a reviewer can reopen the review.`;
@@ -261,14 +263,16 @@ export type InboxKind = "review_due" | "awaiting_review" | "finding" | "incident
 export const INBOX_KINDS: [InboxKind, string][] = [["review_due", "Reviews due"], ["awaiting_review", "Waiting for a reviewer"], ["finding", "Open findings"], ["incident", "Incident follow-ups"], ["exception", "Exceptions"]];
 export type InboxItem = { key: string; kind: InboxKind; system_id: string; org_id: string; clause_id: string | null; what: string; detail: string; due: string; days: number; seq: number };
 
-// A request is pending until any decision is recorded on the system after it.
-export function pendingRequest(requests: ExceptionRequest[], decisions: Decision[], systemId: string, seq = Infinity): ExceptionRequest | null {
+export type ExceptionRefusal = { request_id: string; system_id: string; refused_by: string; refused_seq: number; reason: string };
+// A request is pending until a reviewer refuses it or any decision is recorded on the system after it.
+export function pendingRequest(requests: ExceptionRequest[], decisions: Decision[], systemId: string, seq = Infinity, refusals: ExceptionRefusal[] = []): ExceptionRequest | null {
   const r = requests.filter((x) => x.system_id === systemId && x.requested_seq <= seq).sort((a, b) => a.requested_seq - b.requested_seq).at(-1);
-  return r && !decisions.some((d) => d.system_id === systemId && d.entry_seq > r.requested_seq && d.entry_seq <= seq) ? r : null;
+  if (!r || refusals.some((f) => f.request_id === r.id && f.refused_seq <= seq)) return null;
+  return decisions.some((d) => d.system_id === systemId && d.entry_seq > r.requested_seq && d.entry_seq <= seq) ? null : r;
 }
 export const dueWords = (days: number) => (days < 0 ? `Overdue by ${-days} ${days === -1 ? "day" : "days"}` : days === 0 ? "Due today" : `Due in ${days} ${days === 1 ? "day" : "days"}`);
 
-type Book = { systems: System[]; entries: Entry[]; decisions: Decision[]; clauses: Clause[]; policy_versions: PolicyVersion[]; incidents: Incident[]; exception_requests: ExceptionRequest[] };
+type Book = { systems: System[]; entries: Entry[]; decisions: Decision[]; clauses: Clause[]; policy_versions: PolicyVersion[]; incidents: Incident[]; exception_requests: ExceptionRequest[]; exception_refusals?: ExceptionRefusal[] };
 export function inboxItems(d: Book, today: string): InboxItem[] {
   const out: InboxItem[] = [];
   const title = (id: string) => d.clauses.findLast((c) => c.clause_id === id)?.title ?? id;
@@ -278,7 +282,7 @@ export function inboxItems(d: Book, today: string): InboxItem[] {
     const mine = d.entries.filter((e) => e.system_id === sys.id);
     const add = (kind: InboxKind, clause_id: string | null, what: string, detail: string, due: string, seq: number) =>
       out.push({ key: `${sys.id}|${kind}|${clause_id ?? ""}`, kind, system_id: sys.id, org_id: sys.org_id, clause_id, what, detail, due, days: daysBetween(today, due), seq });
-    const decision = decisionsAt(d.decisions, sys.id, Infinity).current, request = pendingRequest(d.exception_requests, d.decisions, sys.id);
+    const decision = decisionsAt(d.decisions, sys.id, Infinity).current, request = pendingRequest(d.exception_requests, d.decisions, sys.id, Infinity, d.exception_refusals);
     for (const c of s.open) {
       const opened = mine.findLast((e) => e.opens.includes(c))!, incident = c === INCIDENT_CLAUSE ? d.incidents.filter((i) => i.system_id === sys.id).at(-1) : undefined;
       if (incident) add("incident", c, `Incident follow-up: ${incident.follow_up}`, `${incident.what}. Follow-up owner: ${incident.follow_up_owner}.`, incident.due_date, opened.seq);

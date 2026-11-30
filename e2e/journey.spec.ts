@@ -284,15 +284,15 @@ test("phone: Record and Timeline keep their own scroll positions, and the index 
   for (const b of [page.getByRole("button", { name: "Timeline" }), seg(page, "Reader"), open, menu(page)]) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 });
 
-test("no horizontal overflow at 360, 390, 768, 1024 and 1440", async ({ page }) => {
+test("no horizontal overflow at 320 (reflow), 360, 390, 768, 1024 and 1440", async ({ page }) => {
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   await start(page);
   await register(page);
   await page.getByRole("button", { name: /Export a redacted packet/ }).click();
   const href = await sheet(page).getByRole("link", { name: "Open printable packet" }).getAttribute("href");
-  for (const w of [360, 390, 768, 1024, 1440]) {
+  for (const w of [320, 360, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width: w, height: 800 });
-    for (const to of ["/", "/pricing", "/workspace", "/inbox", "/clients", href!]) {
+    for (const to of ["/", "/pricing", "/walkthrough", "/workspace", "/inbox", "/clients", "/settings", href!]) {
       await page.goto(to);
       await expect(h1(page)).toBeVisible();
       expect(await wide(), `${to} at ${w}`).toBe(0);
@@ -419,9 +419,9 @@ test("axe finds no WCAG A or AA violations on the main screens", async ({ page }
   await scan("phone menu");
   await page.getByRole("button", { name: /^Policy index/ }).click();
   await scan("phone index sheet");
-  for (const to of ["/inbox", "/clients", "/pricing"]) { await page.goto(to); await expect(h1(page)).toBeVisible(); await scan(`phone ${to}`); }
+  for (const to of ["/inbox", "/clients", "/pricing", "/settings", "/walkthrough"]) { await page.goto(to); await expect(h1(page)).toBeVisible(); await scan(`phone ${to}`); }
   await page.setViewportSize({ width: 1440, height: 900 });
-  for (const to of ["/inbox", "/clients", "/pricing"]) { await page.goto(to); await expect(h1(page)).toBeVisible(); await scan(to); }
+  for (const to of ["/inbox", "/clients", "/pricing", "/settings", "/walkthrough"]) { await page.goto(to); await expect(h1(page)).toBeVisible(); await scan(to); }
 });
 
 test("phone: the bar is one line with the acting member's name and role, and the decision is in the first viewport", async ({ page }) => {
@@ -631,4 +631,122 @@ test("pricing: stated as a hypothesis, with a pilot request that survives a fail
   expect((await page.request.get("/pricing")).headers()["x-robots-tag"]).toBeUndefined();
   expect((await page.request.get("/inbox")).headers()["x-robots-tag"]).toBe("noindex");
   expect(await (await page.request.get("/robots.txt")).text()).toContain("Disallow: /inbox");
+});
+
+test("exception refused: a reviewer says no with a reason, the finding stays open and the owner can ask again", async ({ page }) => {
+  await start(page);
+  await page.locator(".hlist .entry").filter({ hasText: "Finding opened: policy requires a retention period; none was supplied" }).click();
+  await actAs(page, "Owner");
+  await page.getByRole("button", { name: "Request a dated exception" }).click();
+  const dlg = page.getByRole("dialog", { name: "Request a dated exception" });
+  await dlg.getByLabel("Reason").fill("The vendor's written answer is promised for January.");
+  await dlg.getByLabel("Exception lapses on").fill("2030-01-31");
+  await dlg.getByRole("button", { name: "Request exception" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Exception requested");
+  const refuse = page.getByRole("button", { name: "Refuse the exception request" });
+  await expect(refuse).toHaveAttribute("aria-disabled", "true");            // the owner cannot refuse their own request either
+  await actAs(page, "Reviewer");
+  await refuse.click();
+  const rdlg = page.getByRole("dialog", { name: "Refuse the exception request" });
+  await rdlg.getByLabel("Reason").fill("A retention period is needed before any approval.");
+  await rdlg.getByRole("button", { name: "Refuse request" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Finding open");
+  await expect(page.locator(".entry[aria-current=true]")).toContainText("Exception refused: RET-02. A retention period is needed before any approval.");
+  await expect(page.locator(".entry[aria-current=true] .b")).toHaveText("by Imogen Adeyemi-Clarke");
+  await expect(sheet(page).locator(".findings li")).toContainText("not evidenced");
+  await expect(sheet(page)).toContainText("No decision had been recorded at this entry.");
+  await expect(page.getByRole("button", { name: /Grant the exception/ })).toHaveCount(0);
+  await expect(page.locator(".hlist .entry").filter({ hasText: "Exception requested: RET-02" })).toHaveCount(1);     // the request is still in the history
+  await actAs(page, "Owner");
+  await expect(page.getByRole("button", { name: "Request a dated exception" })).toHaveAttribute("aria-disabled", "false");
+});
+
+test("settings: a reviewer changes the workspace time zone; other roles read the reason they cannot", async ({ page }) => {
+  await start(page);
+  await page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Settings" }).click();
+  await expect(h1(page)).toHaveText("Workspace settings");
+  const tz = page.locator("#tz"), save = page.getByRole("button", { name: "Save time zone" });
+  await expect(tz).toHaveValue("America/New_York");
+  await expect(save).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("#tz-why")).toHaveText("Choose a different zone to change it.");
+  await tz.selectOption("Asia/Kolkata");
+  await expect(page.locator("#tz-now")).toContainText("In Asia/Kolkata it is now");
+  await save.click();
+  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toContainText("New entries are dated in Asia/Kolkata");
+  expect((await (await page.request.get("/api/session")).json()).time_zone).toBe("Asia/Kolkata");
+  await page.reload();
+  await expect(tz).toHaveValue("Asia/Kolkata");
+  await page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Desk" }).click();
+  await expect(page.locator(".hcount")).toContainText("(Asia/Kolkata)");
+  await expect(page.locator(".entry[aria-current=true] .d")).toContainText("14 October 2026 at 11:20");               // recorded days and times did not move
+  await page.goto("/settings");
+  await actAs(page, "Reader");
+  await tz.selectOption("UTC");
+  await expect(save).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("#tz-why")).toHaveText("Workspace settings are changed by the reviewing partner. Readers can read them.");
+  expect((await page.request.put("/api/workspace/settings", { data: { time_zone: "UTC" } })).status()).toBe(403);
+});
+
+// The same steps against the page inside the product and against the single file meant for sharing.
+for (const [name, target] of [["in the product", "/walkthrough"], ["as a standalone file", `file://${process.cwd()}/walkthrough/standalone.html`]] as const) {
+  test(`walkthrough ${name}: no sign-in, keyboard operable, and a policy change leaves the approval as written`, async ({ page }) => {
+    const requests: string[] = [];
+    page.on("request", (r) => requests.push(r.url()));
+    await page.goto(target);
+    await expect(h1(page)).toHaveText("Read a record as it stood on any date");
+    const rec = page.locator(".wt-record"), pol = page.locator(".wt-policy"), entries = page.locator(".wt-entry");
+    await expect(entries).toHaveCount(5);
+    await expect(rec).toContainText("As it stood after entry 5");
+    await expect(rec.locator(".wt-decision")).toContainText("Policy in effect: v3, effective 1 September 2026.");
+    // Keyboard only: walk down the history to the entry where retention was still unknown.
+    await page.locator('.wt-entry[aria-current="true"]').focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(rec).toContainText("As it stood after entry 3");
+    await expect(rec.locator(".wt-fields div").nth(1)).toContainText("Retention periodunknown");
+    await expect(rec).toContainText("No decision had been recorded at this entry.");
+    await expect(pol).toContainText("No evidence on file for this clause yet.");
+    await expect(page.locator('.wt-entry[aria-current="true"]')).toBeFocused();
+    await expect(page.locator(".wt [role=status]")).toContainText("Showing the record as it stood after entry 3");
+    // Change the policy, then look at the approval again.
+    await page.getByRole("button", { name: "Put policy v4 into effect" }).click();
+    await expect(entries).toHaveCount(6);
+    await expect(entries.first()).toContainText("by Policy rule");
+    await page.locator('.wt-entry[data-n="5"]').click();
+    await expect(rec.locator(".wt-decision")).toContainText("Policy in effect: v3, effective 1 September 2026.");
+    await expect(rec.locator(".wt-note")).toContainText("This approval was made under v3 and is not changed or backdated.");
+    await expect(pol).toContainText("Shown as of entry 5: policy v3. Policy now in effect: v4.");
+    await page.locator('.wt-entry[data-n="6"]').click();
+    await expect(rec).toContainText("Re-evaluation due");
+    await expect(pol).toContainText("kept no longer than 90 days");
+    await expect(pol).toContainText("accepted under the v3 wording: to re-evaluate");
+    await page.getByRole("button", { name: "Reset the walkthrough" }).click();
+    await expect(entries).toHaveCount(5);
+    const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+    expect(r.violations.map((v) => `${v.id} ${v.nodes[0]?.target}`)).toEqual([]);
+    // No sign-in and no API call; the standalone file asks the network for nothing at all.
+    expect(requests.filter((u) => u.includes("/api/") && !u.endsWith("/api/session"))).toEqual([]);
+    if (target.startsWith("file:")) expect(requests).toEqual([target]);
+  });
+}
+
+test("the sticky month header in the history is opaque and sits above the rows scrolling under it", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await start(page);
+  const history = page.locator("section.history");
+  await history.evaluate((el) => { el.scrollTop = 1500; });
+  const probe = await history.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const tops = [...el.querySelectorAll<HTMLElement>(".month")].map((m) => Math.round(m.getBoundingClientRect().top - box.top));
+    if (!tops.includes(0)) return { flush: tops.join(","), all: false, bg: String(el.scrollTop) };
+    const stuck = [...el.querySelectorAll<HTMLElement>(".month")].filter((m) => Math.round(m.getBoundingClientRect().top - box.top) === 0).at(-1)!;
+    const r = stuck.getBoundingClientRect();
+    // Nothing of the list may be hit anywhere on the header's box, including its first pixel row.
+    const hits = [2, r.height / 2, r.height - 2].map((dy) => document.elementFromPoint(r.left + r.width / 2, r.top + dy));
+    return { flush: Math.round(r.top - box.top), all: hits.every((h) => h === stuck), bg: getComputedStyle(stuck).backgroundColor };
+  });
+  expect(probe).toEqual({ flush: 0, all: true, bg: "rgb(244, 240, 250)" });
+  // The record column at this width is wide enough to read.
+  expect((await page.locator("section.record").boundingBox())!.width).toBeGreaterThanOrEqual(440);
 });
