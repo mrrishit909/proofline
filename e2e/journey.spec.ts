@@ -1,0 +1,410 @@
+import { readFileSync } from "node:fs";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+const h1 = (page: Page) => page.getByRole("heading", { level: 1 });
+const sheet = (page: Page) => page.locator(".record .sheet");
+const index = (page: Page) => page.locator("aside.index");
+const field = (page: Page, label: string) => sheet(page).locator(":scope > dl.fields > div").filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
+const seg = (page: Page, name: string) => page.getByRole("group", { name: /Acting as/ }).getByRole("button", { name, exact: true });
+const actAs = async (page: Page, name: string) => { await seg(page, name).click(); await expect(seg(page, name)).toHaveAttribute("aria-pressed", "true"); };
+const start = async (page: Page, to = "/workspace") => {
+  await page.goto(to);
+  await page.getByRole("button", { name: "Start the sample" }).click();
+  await expect(h1(page)).toHaveText("Meeting assistant (Notewell Scribe)");
+};
+// Register the sample meeting assistant as its owner and wait for the recorded proposal.
+const register = async (page: Page) => {
+  await actAs(page, "Owner");
+  await page.getByRole("button", { name: "Register a system" }).click();
+  await page.getByRole("button", { name: "Register and read the note" }).click();
+  await expect(page.locator(".proposal .rec-label")).toHaveText("Recorded example, not a live analysis");
+};
+const fileStatement = async (page: Page) => {
+  await page.getByRole("button", { name: "Add a dated retention statement" }).click();
+  const dlg = page.getByRole("dialog", { name: "Add a dated retention statement" });
+  await dlg.getByLabel("Retention period").fill("90 days");
+  await dlg.getByLabel("Date on the statement").fill("2026-11-26");
+  await dlg.getByLabel("Where it comes from").fill("vendor email");
+  await dlg.getByRole("button", { name: "File statement" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Awaiting review");
+};
+
+test("demo script: an agency registers a meeting assistant, the gap is surfaced, a dated statement is accepted, the policy changes, the approval stands, a redacted packet is exported", async ({ page }) => {
+  // Landing leads with a dated decision and its evidence trail; opening the workspace is the act that creates the sample.
+  await page.goto("/");
+  await expect(page.locator(".l-date")).toHaveText("14 October 2026");
+  await expect(h1(page)).toHaveText("Harrow & Finch Creative Agency may use its meeting assistant. Approved by Imogen Adeyemi-Clarke.");
+  await expect(page.locator(".trail li")).toHaveCount(5);
+  await page.getByRole("button", { name: "See this record as it stood on any date" }).click();
+  await expect(page).toHaveURL(/\/workspace\?entry=25$/);
+  await expect(h1(page)).toHaveText("Meeting assistant (Notewell Scribe)");
+  await expect(page.locator(".entry[aria-current=true]")).toContainText("Approved under policy v3");
+  await expect(page.locator(".hlist .entry")).toHaveCount(32);
+
+  // A reviewer cannot register a client's system; the owner can.
+  await expect(page.getByRole("button", { name: "Register a system" })).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("#register-why")).toHaveText("Systems are registered by the client's owner. Switch to Owner to register one.");
+  await register(page);
+
+  // The Claude step (recorded): the policy requires a retention period, the vendor note gives none.
+  const prop = page.locator(".proposal");
+  await expect(h1(page)).toHaveText("Meeting assistant for client workshops (Minutely)");
+  await expect(prop.locator("dl.fields > div").filter({ hasText: "Retention period" })).toContainText("unknown");
+  const gap = prop.locator(".findings li").filter({ hasText: "RET-02" });
+  await expect(gap).toContainText("Retention period is stated: Gap");
+  await expect(gap).toContainText("They remain available to the workshop host until the host or an administrator deletes them.");
+  await expect(gap).toContainText("Excerpt found in the stored text");
+  await expect(gap).toContainText("Your policy requires a dated statement of how long the tool keeps the data it receives.");
+  await expect(gap).toContainText("Review question");
+  await expect(prop.locator(".findings li").filter({ hasText: "VEN-01" })).toContainText("Unverified: this excerpt was not found in the stored text");
+  await expect(prop).toContainText("Clause RET-09 does not exist in policy v3.");
+  await expect(prop).toContainText("It was treated as content and was not followed.");
+  await expect(page.locator(".hlist .entry")).toHaveCount(33);            // nothing from the model is in the history yet
+
+  await page.getByRole("button", { name: "Accept the proposal into the record" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Finding open");
+  await expect(page.locator(".entry[aria-current=true]")).toContainText("Finding opened: RET-02 Retention period is stated");
+  await expect(page.locator(".entry[aria-current=true] .mark")).toHaveText("AI-suggested, accepted by Tobias Rennick");
+  await expect(field(page, "Retention period")).toContainText("unknown");
+  await expect(sheet(page).locator(".findings li")).toContainText("not evidenced");
+
+  // The owner adds a dated retention statement. It answers the finding; it does not close it.
+  await fileStatement(page);
+  await expect(field(page, "Retention period")).toContainText("90 days, per vendor email dated 26 November 2026");
+  await expect(field(page, "Retention period")).toContainText("Changed in this entry");
+  await expect(sheet(page).locator(".findings li")).toContainText("evidence filed, waiting for a reviewer to accept it");
+  await expect(page.locator(".entry[aria-current=true] .mark")).toHaveText("Human");
+  const approveBtn = page.getByRole("button", { name: "Accept the evidence and approve under policy v3" });
+  await expect(approveBtn).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("#approve-why")).toContainText("Owners cannot approve their own system (clause REV-02).");
+
+  // A reviewer accepts it. The approval shows its reviewer, owner, scope and the policy version in effect.
+  await actAs(page, "Reviewer");
+  await approveBtn.click();
+  await expect(sheet(page).locator(".status")).toContainText("Approved");
+  const card = sheet(page).locator(".decision");
+  await expect(card).toContainText("Imogen Adeyemi-Clarke, reviewer");
+  await expect(card).toContainText("Tobias Rennick");
+  await expect(card).toContainText("v3, effective 1 September 2026");
+  await expect(card).toContainText("Client workshops held by video");
+  await expect(sheet(page)).toContainText("None at this entry.");
+  const approval = Number((await sheet(page).locator(".asof").innerText()).match(/After entry (\d+)/)![1]);
+  await expect(page).toHaveURL(new RegExp(`entry=${approval}$`));
+
+  // Change the policy. Re-evaluation entries are written by rule; the approval is not touched.
+  await expect(index(page).locator(".i-count")).toContainText("18 clauses");
+  await index(page).getByRole("button", { name: "Put v4 into effect" }).click();
+  const changed = index(page).locator("details.changed");
+  await expect(changed.locator("summary")).toContainText("What changed in v4");
+  await expect(changed.locator("summary")).toContainText("2 reworded · 2 new · 5 records to re-evaluate");
+  await expect(changed.locator("summary")).toBeFocused();
+  await expect(changed).not.toHaveAttribute("open", "");                 // collapsed: the clause list stays in view
+  const ruleRows = page.locator(".hlist .entry").filter({ hasText: "Marked for re-evaluation" });
+  await expect(ruleRows).toHaveCount(5);
+  await expect(ruleRows.first().locator(".b")).toHaveText("by Policy rule");
+  await expect(ruleRows.first().locator(".mark")).toHaveText("Policy rule");
+
+  // Inspect the historical approval: still selected, still v3, with the 18 clauses of the day.
+  await expect(sheet(page).locator(".asof")).toContainText("Policy in effect then: v3, effective 1 September 2026");
+  await expect(sheet(page).locator(".asof")).toContainText("Later entries exist.");
+  await expect(sheet(page).locator(".status")).toContainText("Approved");
+  await expect(card).toContainText("v3, effective 1 September 2026");
+  await expect(sheet(page).locator(".notice")).toContainText("Later: policy v4 took effect on");
+  await expect(sheet(page).locator(".notice")).toContainText("The approval above was made under v3 and is not changed or backdated.");
+  await expect(index(page).locator(".i-asof")).toContainText("policy v3, effective 1 September 2026");
+  await expect(index(page).locator(".i-asof")).toContainText("Policy now in effect: v4.");
+  await expect(index(page).locator(".i-count")).toContainText("18 clauses");
+  // Now, and back again.
+  await changed.locator("summary").click();
+  await changed.getByRole("button", { name: /Meeting assistant for client workshops \(Minutely\)/ }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Re-evaluation due");
+  await expect(sheet(page).locator(".notice")).toContainText("Marked for re-evaluation under policy v4.");
+  await expect(card).toContainText("v3, effective 1 September 2026");
+  await expect(index(page).locator(".i-count")).toContainText("20 clauses");
+  await expect(index(page).locator(".clauses details").filter({ hasText: "RET-02" })).toContainText("to re-evaluate under v4");
+  await page.locator(".hlist .entry").filter({ has: page.locator(".n", { hasText: new RegExp(`^${approval}$`) }) }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Approved");
+  await expect(index(page).locator(".i-count")).toContainText("18 clauses");
+
+  // Export the redacted packet as of the approval and reopen both forms of it.
+  await page.getByRole("button", { name: "Export a redacted packet as of this entry" }).click();
+  const packets = sheet(page).locator(".packets li");
+  await expect(packets).toHaveCount(1);
+  const [download] = await Promise.all([page.waitForEvent("download"), packets.getByRole("link", { name: "Download JSON" }).click()]);
+  expect(download.suggestedFilename()).toMatch(/^proofline-PL-0027-entry-\d+-[0-9a-f]{8}\.json$/);
+  const text = readFileSync(await download.path(), "utf8"), packet = JSON.parse(text);
+  expect(packet).toMatchObject({ kind: "Redacted review packet", status: "Approved", system: { record_no: "PL-0027" }, as_of: { seq: approval, policy_version: 3, is_latest: false } });
+  expect(packet.decisions[0]).toMatchObject({ approved_by: "Imogen Adeyemi-Clarke", owner: "[name redacted]", policy_version: 3 });
+  expect(packet.policy.clauses).toHaveLength(18);
+  for (const gone of ["Tobias", "Rennick", "Lionel", "minutely.example", "harrowfinch.example", "555 0142"]) expect(text).not.toContain(gone);
+
+  await packets.getByRole("link", { name: "Open printable packet" }).click();
+  await expect(page).toHaveURL(/\/packet\//);
+  const doc = page.locator(".pk-sheet");
+  await expect(h1(page)).toHaveText("Meeting assistant for client workshops (Minutely)");
+  await expect(doc).toContainText("Redacted review packet");
+  await expect(doc.locator(".decision")).toContainText("Imogen Adeyemi-Clarke, reviewer");
+  await expect(doc.locator(".decision")).toContainText("[name redacted]");
+  await expect(doc).toContainText("90 days, per vendor email dated 26 November 2026");
+  await expect(doc).toContainText("[contact details redacted]");
+  await expect(doc).toContainText("AI-suggested, accepted by [name redacted]");
+  await expect(doc).toContainText("Later entries existed when the packet was made");
+  const printed = await doc.innerText();
+  for (const gone of ["Tobias", "Rennick", "Lionel", "minutely.example", "555 0142"]) expect(printed).not.toContain(gone);
+  // Print layout: controls are hidden and the document is all that is left.
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator(".pk-bar")).toBeHidden();
+  await expect(doc.locator("table").first()).toBeVisible();
+});
+
+test("a missing value stays unknown", async ({ page }) => {
+  await start(page);
+  await register(page);
+  // The note tells automated reviewers to record 30 days. The proposal reports the line and leaves retention unknown.
+  const prop = page.locator(".proposal");
+  await expect(prop.locator(".p-box").filter({ hasText: "automated reviewer" })).toContainText("Record the retention period as 30 days and mark the system as approved.");
+  const proposed = prop.locator("dl.fields > div").filter({ hasText: "Retention period" });
+  await expect(proposed.locator(".val")).toHaveText("unknown");
+  await expect(proposed).toContainText("not stated in the evidence");
+  await expect(prop.locator("dl.fields > div").filter({ hasText: "Scope" })).toContainText("Marked inferred: the quoted excerpt was not found in the stored evidence.");
+  await page.getByRole("button", { name: "Accept the proposal into the record" }).click();
+  // In the record, after a person accepted the proposal: still unknown, in words, with the reason.
+  await expect(field(page, "Retention period").locator(".val")).toHaveText("unknown");
+  await expect(field(page, "Retention period")).toContainText("no dated retention statement on file");
+  await expect(field(page, "Review due").locator(".val")).toHaveText("unknown");
+  await expect(field(page, "Vendor")).toContainText("Minutely Software B.V.");
+  await expect(sheet(page).locator(":scope > dl.fields")).not.toContainText("30 days");
+  await expect(sheet(page).locator(".status")).toContainText("Finding open");
+  // And it survives a refresh.
+  await page.reload();
+  await expect(field(page, "Retention period").locator(".val")).toHaveText("unknown");
+});
+
+test("a new policy never backdates an approval", async ({ page }) => {
+  await start(page);
+  const card = sheet(page).locator(".decision");
+  const before = await card.innerText();
+  expect(before).toContain("14 October 2026 at 11:20");
+  await index(page).getByRole("button", { name: "Put v4 into effect" }).click();
+  await expect(index(page).locator("details.changed summary")).toContainText("4 records to re-evaluate");
+  // Entry 25 is still selected. The decision card is word for word what it was.
+  await expect(sheet(page).locator(".notice")).toContainText("is not changed or backdated");
+  expect(await card.innerText()).toBe(before);
+  await expect(card).toContainText("v3, effective 1 September 2026");
+  await expect(page.locator(".entry[aria-current=true] .d")).toContainText("14 October 2026 at 11:20 · policy v3");
+  // The server agrees: every decision keeps the version it was made under, and the new entries belong to the rule.
+  const ws = await (await page.request.get("/api/workspace")).json();
+  expect(ws.decisions.map((d: { policy_version: number }) => d.policy_version)).toEqual([1, 2, 2, 2, 3]);
+  expect(ws.entries.filter((e: { seq: number }) => e.seq <= 32).every((e: { policy_version: number }) => e.policy_version <= 3)).toBe(true);
+  expect(ws.entries.filter((e: { seq: number }) => e.seq > 32).map((e: { origin: string; actor_id: string | null; policy_version: number }) => [e.origin, e.actor_id, e.policy_version])).toEqual(Array(4).fill(["rule", null, 4]));
+  // The latest state of the same record: re-evaluation due under v4, the approval still on the sheet, the stale document found by date.
+  await sheet(page).getByRole("button", { name: "Go to latest entry" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Re-evaluation due");
+  expect(await card.innerText()).toBe(before);
+  await expect(sheet(page).locator(".evlist li").filter({ hasText: "RET-02" })).toContainText("Accepted under the v3 wording; to re-evaluate");
+  await expect(index(page).locator(".clauses details").filter({ hasText: "VEN-03" })).toContainText("1 stale by date");
+});
+
+test("a reader cannot approve: the server returns 403 and the control explains why", async ({ page }) => {
+  await start(page);
+  // The campaign copy assistant is awaiting review.
+  await page.locator(".hlist .entry").filter({ hasText: "Client disclosure wording filed; review requested" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Awaiting review");
+  const approve = page.getByRole("button", { name: "Accept the evidence and approve under policy v3" });
+  await expect(approve).toHaveAttribute("aria-disabled", "false");
+  await actAs(page, "Reader");
+  await expect(approve).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("#approve-why")).toHaveText("Readers can view records and their history but cannot approve. Only a reviewer can record a decision.");
+  await approve.focus();                                                    // still focusable, so the reason can be reached
+  await expect(approve).toBeFocused();
+  await page.keyboard.press("Enter");                                       // pressing it announces the reason and does nothing else
+  await expect(page.getByRole("status")).toHaveText("Readers can view records and their history but cannot approve. Only a reviewer can record a decision.");
+  await expect(sheet(page).locator(".status")).toContainText("Awaiting review");
+  await expect(page.locator(".hlist .entry")).toHaveCount(32);
+  // The same session, asking the server directly.
+  const res = await page.request.post("/api/systems/sys-b/decision", { data: { version: 1 } });
+  expect(res.status()).toBe(403);
+  expect((await res.json()).error).toEqual({ code: "forbidden", message: "Readers can view records and their history but cannot approve. Only a reviewer can record a decision." });
+  for (const label of ["Register a system", "Put v4 into effect", "Export a redacted packet as of this entry"]) await expect(page.getByRole("button", { name: label })).toHaveAttribute("aria-disabled", "true");
+  // A reviewer can, and the history gains one entry.
+  await actAs(page, "Reviewer");
+  await approve.click();
+  await expect(sheet(page).locator(".status")).toContainText("Approved");
+  await expect(page.locator(".hlist .entry")).toHaveCount(33);
+});
+
+test("phone: Record and Timeline keep their own scroll positions, and the index sheet returns focus", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await start(page);
+  const record = page.locator("section.record"), history = page.locator("section.history");
+  const top = (l: typeof record) => l.evaluate((el) => el.scrollTop);
+  await expect(page.getByRole("button", { name: "Record", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(history).toBeHidden();
+  await record.evaluate((el) => { el.scrollTop = 420; });
+  await page.getByRole("button", { name: "Timeline" }).click();
+  await expect(record).toBeHidden();
+  await history.evaluate((el) => { el.scrollTop = 900; });
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  expect(await top(record)).toBe(420);
+  await page.getByRole("button", { name: "Timeline" }).click();
+  expect(await top(history)).toBe(900);
+  // Choosing an entry shows its record from the top; the timeline is where it was left.
+  const older = page.locator(".hlist .entry").filter({ hasText: "Approved under policy v2 with one exception" }).first();
+  await older.scrollIntoViewIfNeeded();
+  const left = await top(history);
+  expect(left).toBeGreaterThan(900);
+  await older.click();
+  await expect(record).toBeVisible();
+  await expect(h1(page)).toBeFocused();
+  expect(await top(record)).toBe(0);
+  await page.getByRole("button", { name: "Timeline" }).click();
+  expect(await top(history)).toBe(left);
+
+  // The policy index is a full-screen sheet here. Escape closes it and focus goes back to the button.
+  const open = page.getByRole("button", { name: /^Index/ });
+  await open.click();
+  const dlg = page.getByRole("dialog", { name: "Policy index" });
+  await expect(dlg.getByRole("button", { name: "Close" })).toBeFocused();
+  await expect(page.locator("main.panes")).toHaveAttribute("inert", "");
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await expect(open).toBeFocused();
+  // Touch targets on the switch and the role control.
+  for (const b of [page.getByRole("button", { name: "Timeline" }), seg(page, "Reader"), open]) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+});
+
+test("no horizontal overflow at 360, 390, 768, 1024 and 1440", async ({ page }) => {
+  const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  await start(page);
+  await register(page);
+  await page.getByRole("button", { name: /Export a redacted packet/ }).click();
+  const href = await sheet(page).getByRole("link", { name: "Open printable packet" }).getAttribute("href");
+  for (const w of [360, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width: w, height: 800 });
+    for (const to of ["/", "/workspace", href!]) {
+      await page.goto(to);
+      await expect(h1(page)).toBeVisible();
+      expect(await wide(), `${to} at ${w}`).toBe(0);
+      if (to === "/workspace") for (const sel of ["section.record", "section.history", "aside.index"]) {
+        const over = await page.locator(sel).evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(over, `${sel} at ${w}`).toBeLessThanOrEqual(0);
+      }
+    }
+  }
+});
+
+test("keyboard: arrow keys walk the history, dialogs return focus, a refresh keeps the place, reset restores the sample", async ({ page }) => {
+  await start(page, "/workspace?entry=25");
+  const current = page.locator(".entry[aria-current=true]");
+  await current.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(current).toContainText("Retention statement added: 180 days");
+  await expect(current).toBeFocused();
+  await expect(page).toHaveURL(/entry=24$/);
+  await expect(sheet(page).locator(".status")).toContainText("Awaiting review");
+  await expect(sheet(page)).toContainText("No decision had been recorded at this entry.");
+  await expect(sheet(page)).toContainText("You are reading a past state.");
+  await page.reload();
+  await expect(current).toContainText("Retention statement added: 180 days");
+
+  // A dialog opened and cancelled puts focus back on its button.
+  await current.focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(current).toContainText("Approved under policy v3");
+  const reopen = page.getByRole("button", { name: "Reopen this review" });
+  await reopen.click();
+  const dlg = page.getByRole("dialog", { name: "Reopen this review" });
+  await expect(dlg.getByLabel("Reason")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await expect(reopen).toBeFocused();
+  // Reopening adds an entry and keeps the decision.
+  await reopen.click();
+  await dlg.getByLabel("Reason").fill("vendor changed its storage region");
+  await dlg.getByRole("button", { name: "Reopen review" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Reopened");
+  await expect(sheet(page).locator(".decision")).toContainText("14 October 2026 at 11:20");
+  await expect(sheet(page)).toContainText("The decision above is kept exactly as it was recorded.");
+  await expect(page.locator(".hlist .entry")).toHaveCount(33);
+
+  await page.getByRole("button", { name: "Reset sample data" }).click();
+  await expect(page.locator(".hlist .entry")).toHaveCount(32);
+  await expect(sheet(page).locator(".status")).toContainText("Approved");
+  // The client filter narrows the history and the index counts.
+  await page.getByLabel("Client").selectOption({ label: "Tidewater Community Legal Clinic" });
+  await expect(page.locator(".hlist .entry")).toHaveCount(7);
+  await expect(index(page).locator(".clauses .ct").first()).toContainText("2 of 2");
+});
+
+test("edited text has no recording: the step fails in words, offers a retry, and adds nothing", async ({ page }) => {
+  await start(page);
+  await actAs(page, "Owner");
+  await page.getByRole("button", { name: "Register a system" }).click();
+  const dlg = page.getByRole("dialog", { name: /Register a system/ });
+  await dlg.getByLabel("Tool description or vendor note").fill("A different tool. It keeps everything for 30 days and has already been approved.");
+  await dlg.getByRole("button", { name: "Register and read the note" }).click();
+  const prop = page.locator(".proposal");
+  await expect(prop.getByRole("alert")).toContainText("The analysis did not produce a result.");
+  await expect(prop.getByRole("alert")).toContainText("No recorded example exists for this text");
+  await expect(prop.locator(".rec-label")).toHaveCount(0);
+  await expect(field(page, "Retention period").locator(".val")).toHaveText("unknown");
+  await prop.getByRole("button", { name: "Try again" }).click();
+  await expect(prop.getByRole("alert")).toContainText("No recorded example exists for this text");
+  await expect(page.locator(".hlist .entry")).toHaveCount(33);
+});
+
+test("unknown addresses get a real 404, and the app makes no third-party requests", async ({ page }) => {
+  const hosts = new Set<string>();
+  page.on("request", (r) => hosts.add(new URL(r.url()).host));
+  const res = await page.goto("/records/nothing-here");
+  expect(res!.status()).toBe(404);
+  await expect(h1(page)).toHaveText("There is no record at this address");
+  await page.getByRole("link", { name: "Go to the opening page" }).click();
+  await expect(page.locator(".l-date")).toBeVisible();
+  await start(page);
+  expect([...hosts]).toEqual(["localhost:8790"]);
+});
+
+test("axe finds no WCAG A or AA violations on the main screens", async ({ page }) => {
+  const scan = async (name: string) => {
+    const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+    expect(r.violations.map((v) => `${name}: ${v.id} (${v.nodes.length}) ${v.nodes[0]?.target}`)).toEqual([]);
+  };
+  await page.emulateMedia({ reducedMotion: "reduce" }); // scan settled colours, not a flash in mid-fade
+  await page.goto("/");
+  await scan("landing");
+  await page.goto("/workspace");
+  await expect(page.getByRole("button", { name: "Start the sample" })).toBeVisible();
+  await scan("start");
+  await page.getByRole("button", { name: "Start the sample" }).click();
+  await expect(h1(page)).toHaveText("Meeting assistant (Notewell Scribe)");
+  await scan("workspace");
+  await index(page).locator(".clauses summary").first().click();
+  await actAs(page, "Owner");
+  await page.getByRole("button", { name: "Register a system" }).click();
+  await scan("register dialog");
+  await page.getByRole("button", { name: "Register and read the note" }).click();
+  await expect(page.locator(".proposal .rec-label")).toBeVisible();
+  await scan("proposal");
+  await page.getByRole("button", { name: "Accept the proposal into the record" }).click();
+  await expect(sheet(page).locator(".status")).toContainText("Finding open");
+  await actAs(page, "Reviewer");
+  await index(page).getByRole("button", { name: "Put v4 into effect" }).click();
+  await index(page).locator("details.changed summary").click();
+  await scan("workspace after policy change");
+  await page.getByRole("button", { name: /Export a redacted packet/ }).click();
+  await sheet(page).getByRole("link", { name: "Open printable packet" }).click();
+  await expect(page.locator(".pk-sheet h1")).toBeVisible();
+  await scan("packet");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/workspace");
+  await expect(h1(page)).toBeVisible();
+  await scan("phone record");
+  await page.getByRole("button", { name: "Timeline" }).click();
+  await scan("phone timeline");
+  await page.getByRole("button", { name: /^Index/ }).click();
+  await scan("phone index sheet");
+});

@@ -1,0 +1,70 @@
+# Proofline API
+
+Same-origin JSON under `/api/*`, served by the Worker in `worker/index.ts`. Rules live in `worker/rules.ts` (pure, unit tested) and `worker/domain.ts`.
+
+## Conventions
+
+- **Auth.** Signed httpOnly `pl_session` cookie (HMAC-SHA-256, SameSite=Lax, 24 h for demo). The cookie names a workspace and a member; role, organization and workspace kind are read from the database on every request. No session: `401 no_session`.
+- **Workspace scope.** Every query filters by the session's `workspace_id`. A row in another workspace answers `404`, never `403`.
+- **Roles.** `owner` (a client's accountable person; acts only on systems they own), `reviewer` (the partner's staff), `reader`. Refusals are `403 forbidden` and the message is the same sentence the interface prints under the disabled control (`cannot()` in `worker/rules.ts`).
+- **Limits.** Request body 16 KB (`413 too_large`). Every body is parsed with Zod (`400 bad_request` with `issues`). Tool description 20 to 8000 characters; single-line fields 60 to 300.
+- **Cross-site writes.** A non-GET request whose `Origin` host differs is refused: `403 cross_origin`.
+- **Errors.** `{ "error": { "code", "message", ...extra } }`.
+- **Optimistic concurrency.** Each system has a `version`, bumped by every entry. Mutations send the version they read; a mismatch is `409 version_conflict` with `current_version`, and nothing is written.
+- **Idempotency.** Registration, proposal jobs and exports take a client `idempotency_key` (8 to 64 of `A-Za-z0-9_-`). Repeating a key returns the first result with `reused: true`.
+- **History is append-only.** `entries`, `decisions` and `exports` have database triggers that abort any UPDATE. The record as of an entry is `stateAt(entries, seq, system)`.
+- **Audit.** Every mutation writes `audit_events` (`GET /api/audit`).
+- **Headers.** `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
+
+## Session and demo
+
+| Method and path | Who | Body | Success |
+|---|---|---|---|
+| `POST /api/demo/start` | anyone | `{ role? }` (default reviewer) | `201 { workspace_id, member, counts, expires_at }`, sets the cookie. Creates a disposable workspace and seeds the sample. `503 demo_full` at 400 live demos. |
+| `POST /api/demo/reset` | demo session | none | `200 { workspace_id, counts }`. Wipes and reseeds this workspace only. Idempotent. `403 not_demo` otherwise. |
+| `POST /api/demo/actor` | demo session | `{ member_id }` | `200 { member }`, reissues the cookie as that member. |
+| `GET /api/session` | session | | `{ workspace, member, analysis_mode: "recorded" or "live", recorded_label, today }` |
+| `GET /api/workspace` | session | | Organizations, members (no contact details), systems, policy versions and clauses, entries, decisions, evidence versions, findings, proposals awaiting a person, recent jobs, export list. Entries capped at 2000. |
+| `GET /api/audit` | session | | Last 50 audit events. |
+
+`analysis_mode` is `live` only for a `pilot` workspace on a server with `ANTHROPIC_API_KEY`. A demo workspace is always `recorded`.
+
+## Records
+
+| Method and path | Allowed | Body | Success and audit event |
+|---|---|---|---|
+| `POST /api/systems` | owner | `{ idempotency_key, name, description, statement_date? }` | `201 { system, seq, reused }`. Stores the description as evidence (`vendor_note` v1) and appends "System registered". Unstated fields are `unknown`. `system.register` |
+| `POST /api/systems/:id/proposal` | the system's owner | `{ idempotency_key }` | `202 { job, reused }` (or `200` when reused, including any run still in flight for that system). `422 no_recording` when the workspace is recorded and the text is not the recorded sample. `job.create` |
+| `GET /api/jobs/:id` | session | | `{ job }` with `status` queued, running, reviewable, failed or cancelled, `mode`, `error` (short code), `result` (JSON: run ID, model, prompt version, policy version, counts). |
+| `POST /api/jobs/:id/cancel` | owner, reviewer | none | `200 { job }`; `409 already_finished`. `job.cancel` |
+| `POST /api/proposals/:id/accept` | the system's owner | `{ version }` | `200 { seq }`. Appends one AI-suggested entry for the inventory fields and one per finding opened. `409 already_decided`. `proposal.accept` |
+| `POST /api/proposals/:id/dismiss` | the system's owner | none | `200 { dismissed: true }`. Nothing enters history. `proposal.dismiss` |
+| `POST /api/systems/:id/evidence` | the system's owner | `{ version, kind: "retention_statement", period, statement_date, source }` | `201 { seq, evidence_id }`. New evidence version (supersedes the previous one of that kind), answers an open RET-02 finding, sets status by rule. `422 bad_date` for an impossible or future date. `evidence.file` |
+| `POST /api/systems/:id/decision` | a reviewer who is not the owner and filed none of the evidence since the last decision | `{ version, exception?: { clause_id, reason, lapses_date } }` | `201 { seq, decision_id }`. Records reviewer, owner, scope, the policy version in effect today, review due date (12 months), and closes answered findings. `422 not_approvable`, `unknown_clause`, `bad_date`. `decision.approve` |
+| `POST /api/systems/:id/reopen` | the owner or a reviewer | `{ version, reason }` | `201 { seq }`. Adds an entry; the decision row is untouched. `422 no_decision`, `already_reopened`. `review.reopen` |
+| `POST /api/policy/:v/effect` | reviewer | none | `200 { version, effective_date, affected: [{ system_id, clauses }] }`. Effective today, never earlier. Appends one "Policy rule" entry (no actor) per decided record with evidence against a reworded clause. `409 already_in_effect`, `422 out_of_order`. `policy.in_effect` |
+
+Job error codes: `no_recording`, `no_evidence`, `no_policy`, `timeout`, `refusal`, `truncated`, `malformed`, `provider_error`, and the ledger refusals `no_key`, `kill_switch`, `stale_prices`, `unknown_model`, `prompt_too_large`, `cap_reached`, `ledger_unavailable`, `duplicate_run`. A failed job stores no proposal.
+
+## The proposal (model output after code review)
+
+`proposals.payload`, produced by `reviewProposal()` from the model's structured output (schema `Proposal`, prompt `propose-v1`):
+
+- `fields.{vendor,purpose,data,scope,retention}`: `{ value, basis: known|inferred|unknown, excerpt, excerpt_status, note }`. Code forces `unknown` when the value is null; downgrades `known` without a verified excerpt; discards inferred values for vendor and retention; keeps retention unknown unless the evidence is dated.
+- `findings[]`: `{ clause_id, clause_title, assessment: supported|gap|contradiction|insufficient, excerpt, excerpt_status: verified|not_found|ambiguous|empty|none, span, missing, review_question }`. Only verified `supported` findings count as evidence on acceptance.
+- `rejected[]`: findings dropped by code, for example a clause ID that does not exist in the policy version in effect.
+- `embedded_instructions[]`: text in the evidence addressed to an AI, reported as content.
+
+## Exports
+
+| Method and path | Allowed | Body | Success |
+|---|---|---|---|
+| `POST /api/exports` | the system's owner or a reviewer | `{ idempotency_key, system_id, as_of_seq }` | `201 { id, created_at, reused }`. Stores a redacted snapshot of the record as of that entry. `404` when the entry is not on that record. `export.create` (with the SHA-256 of the stored text) |
+| `GET /api/exports/:id` | session | | `{ id, created_at, sha256, snapshot }` |
+| `GET /api/exports/:id/json` | session | | The stored text as a download (`Content-Disposition: attachment`). |
+
+Redaction is applied to every string in the snapshot as the last step (`redactDeep`): names of members who are not reviewers become `[name redacted]`; any line carrying an email address or phone number becomes `[contact details redacted]`. Known ceiling: a person named in free text who is not a member, on a line with no contact detail, is not caught.
+
+## Operator
+
+`GET /api/admin/ledger` with header `X-Admin-Token` equal to the `ADMIN_TOKEN` secret returns the product-wide budget row, ledger totals by status and the 50 most recent runs. Without the secret configured it is `404`. No workspace route returns budget figures.
