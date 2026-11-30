@@ -141,14 +141,17 @@ describe("registering a system and the Claude step (recorded)", () => {
     const w = world(), r = await registered(w);
     expect(r.job.status).toBe(202);
     expect(r.job.json.job).toMatchObject({ status: "reviewable", mode: "recorded", kind: "propose" });
-    expect(JSON.parse(r.job.json.job.result)).toMatchObject({ run_id: `recorded:${key("job")}`, model: "recorded-fixture", prompt_version: "propose-v1", policy_version: 3, findings: 6, rejected: 1, unverified: 1, unknown_fields: ["retention"] });
+    expect(JSON.parse(r.job.json.job.result)).toMatchObject({ run_id: `recorded:${key("job")}`, model: "recorded-fixture", prompt_version: "propose-v2", policy_version: 3, documents_read: 1, documents_omitted: 0,
+      findings: 18, satisfied: 4, gap: 1, missing_evidence: 13, stale_evidence: 0, contradiction: 0, rejected: 1, unverified: 1, unknown_fields: ["retention"] });
     const v = await w.ws(r.owner);
     expect(v.entries).toHaveLength(33);
     expect(v.proposals).toHaveLength(1);
     const p = v.proposals[0];
     expect(p).toMatchObject({ id: key("job"), system_id: r.id, status: "proposed", mode: "recorded" });
     expect(p.payload.rejected).toEqual([{ clause_id: "RET-09", reason: "Clause RET-09 does not exist in policy v3." }]);
-    expect(p.payload.findings.find((f: { clause_id: string }) => f.clause_id === "VEN-01").excerpt_status).toBe("not_found");
+    expect(p.payload.findings.find((f: { clause_id: string }) => f.clause_id === "VEN-01")).toMatchObject({ assessment: "missing_evidence", excerpt_status: "not_found" });
+    expect(p.payload.documents).toEqual([{ id: v.entries.at(-1).evidence_id, title: `Vendor note for ${recorded.input.name}`, statement_date: "2026-11-24" }]);
+    expect(p.payload.today).toBe(TODAY);
     expect(p.payload.embedded_instructions[0].excerpt_status).toBe("verified");
     // Same key, and a second key while nothing is in flight for a finished job, behave as documented.
     const same = await w.call("POST", `/api/systems/${r.id}/proposal`, r.owner, { idempotency_key: key("job") });
@@ -170,7 +173,7 @@ describe("registering a system and the Claude step (recorded)", () => {
     expect(JSON.stringify(v.entries.filter((e: { system_id: string }) => e.system_id === r.id))).not.toMatch(/30 days/);
     // History: one AI-suggested entry for the inventory, one for the finding, both accepted by the owner.
     const [inv, finding] = v.entries.slice(-2);
-    expect(inv).toMatchObject({ seq: 34, origin: "ai_accepted", actor_id: "m-tobias", title: "Inventory entry proposed from the vendor note; retention left unknown", evidence: ["VEN-02", "DAT-01", "RET-01", "HUM-02"], run_id: `recorded:${key("job")}` });
+    expect(inv).toMatchObject({ seq: 34, origin: "ai_accepted", actor_id: "m-tobias", title: "Inventory entry proposed from the vendor note; retention left unknown", evidence: ["DAT-01", "VEN-02", "RET-01", "HUM-02"], run_id: `recorded:${key("job")}` });
     expect(finding).toMatchObject({ seq: 35, origin: "ai_accepted", actor_id: "m-tobias", title: "Finding opened: RET-02 Retention period is stated", opens: ["RET-02"] });
     expect(v.findings.at(-1)).toMatchObject({ clause_id: "RET-02", opened_seq: 35, origin: "model", assessment: "gap", excerpt_status: "verified", excerpt: "They remain available to the workshop host until the host or an administrator deletes them." });
     // The unverified VEN-01 claim did not become evidence, and the invented clause is nowhere.
@@ -203,6 +206,19 @@ describe("registering a system and the Claude step (recorded)", () => {
     await runJob(db, {}, r.ws, "stale-recording");
     expect(w.raw.prepare("SELECT status, error FROM jobs WHERE id = 'stale-recording'").get()).toEqual({ status: "failed", error: "no_recording" });
     expect(w.raw.prepare("SELECT COUNT(*) AS n FROM proposals WHERE workspace_id = ?").get(r.ws)).toEqual({ n: 1 });
+  });
+
+  it("with a second document on file the model would be sent both, newest first, and the recording no longer applies", async () => {
+    const w = world(), r = await registered(w);
+    await w.call("POST", `/api/proposals/${key("job")}/accept`, r.owner, { version: (await w.sys(r.owner, r.id)).version });
+    await w.call("POST", `/api/systems/${r.id}/evidence`, r.owner, { version: (await w.sys(r.owner, r.id)).version, kind: "retention_statement", period: "90 days", statement_date: "2026-11-26", source: "vendor email" });
+    await w.call("POST", `/api/systems/${r.id}/evidence`, r.owner, { version: (await w.sys(r.owner, r.id)).version, kind: "retention_statement", period: "60 days", statement_date: "2026-11-28", source: "vendor letter" });
+    // Current evidence: the newer statement and the note. The superseded 90-day statement is not current.
+    const current = w.raw.prepare(`SELECT title FROM evidence_versions e WHERE workspace_id = ? AND system_id = ? AND NOT EXISTS (SELECT 1 FROM evidence_versions n WHERE n.workspace_id = e.workspace_id AND n.supersedes_id = e.id) ORDER BY filed_at DESC, rowid DESC`).all(r.ws, r.id);
+    expect(current).toEqual([{ title: "Retention statement: 60 days" }, { title: `Vendor note for ${recorded.input.name}` }]);
+    const again = await w.call("POST", `/api/systems/${r.id}/proposal`, r.owner, { idempotency_key: key("job-again") });
+    expect(again.status).toBe(422);
+    expect(again.json.error.code).toBe("no_recording");            // the recorded example was written for the note alone
   });
 
   it("a job can be cancelled only while it is in flight", async () => {

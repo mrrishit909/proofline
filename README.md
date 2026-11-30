@@ -36,7 +36,7 @@ Open http://localhost:8790 and press "See this record as it stood on any date". 
 |---|---|
 | Organizations, people, systems, policy pack, 32 history entries | Fixture. Hand-written in `worker/sample.ts`, ported from the approved prototype. |
 | "AI-suggested" entries in the seeded history | Fixture. Written by hand; no model produced them. The workspace says so. |
-| The proposal for a newly registered system | Recorded. `fixtures/recorded-proposal.json` was written by hand in the model's output format and is replayed through the real review code. It includes a missing retention period, an excerpt that is not in the note, a clause ID that does not exist and a line addressed to automated reviewers. It only matches the sample vendor note, unchanged; other text fails with "no recording". |
+| The proposal for a newly registered system | Recorded. `fixtures/recorded-proposal.json` was written by hand in the model's output format and is replayed through the real review code. It includes a missing retention period, an excerpt that is not in the note, a clause ID that does not exist, a "stale" label the date rule overrides, clauses left unassessed and a line addressed to automated reviewers. It only matches the sample vendor note, unchanged; other text fails with "no recording". |
 | Excerpt verification, known/inferred/unknown rules, clause ID check | Real. `worker/propose.ts` and `worker/spans.ts`, on every proposal. |
 | Due dates, permissions, effective policy version, re-evaluation, staleness, supersession, the as-of fold, redaction | Real. `worker/rules.ts`, unit tested. |
 | Append-only history, optimistic concurrency, audit log, immutable packets | Real, in `worker/domain.ts` and D1 (triggers in `migrations/0002_domain.sql`). |

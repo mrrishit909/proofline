@@ -73,6 +73,7 @@ export function Packet({ id }: { id: string }) {
                 <li key={x.clause_id}><span className="mono">{x.clause_id}</span>
                   <span><b>{x.clause_title}</b>: entry {x.entry}, {x.entry_title}, {fmtDate(x.entry_date)}{doc && <>. Stored text: {doc.title}, version {doc.version}.</>}</span>
                   {x.reeval && <span className="re">Accepted under earlier wording; to re-evaluate</span>}
+                  {x.undated && <span className="re">Date unknown, cannot confirm it is current; it does not count for this clause</span>}
                   {x.stale && <span className="re">Stale by date: the document is dated {doc?.statement_date ? fmtDate(doc.statement_date) : "earlier"}</span>}
                 </li>
               );

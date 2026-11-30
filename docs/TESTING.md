@@ -20,6 +20,7 @@ All suites run on fixtures. None needs an API key, a network connection beyond l
 
 ## Other behaviour covered
 
+- The proposal step (`propose.test.ts`): five distinct assessments; every clause assessed, with skipped ones recorded as missing evidence by rule; staleness decided by date and overriding the model's label in both directions; undated evidence never satisfying a clause with an age limit; what the model is sent (policy version, all current documents with dates, today's date) and that hostile text cannot open or close a wrapper tag; the character budget and the note of what was left out.
 - Atomic writes: a failure injected between the entry and the decision leaves no row and no version bump; a lost race changes nothing (`api.test.ts` "atomic writes").
 - Time zone: instants around local midnight, daylight saving, a year-end due date (`rules.test.ts`); a new entry is dated in the workspace zone (`api.test.ts`, `journey.spec.ts`).
 - Incidents, exception request, grant and refusal, finding close, reopen, supersession, stale evidence by date.

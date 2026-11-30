@@ -4,7 +4,7 @@ import { z } from "zod";
 import recorded from "../fixtures/recorded-proposal.json";
 import { type d1, newId, sha256Hex } from "./lib";
 import { PaidCallRefused, meteredClaude } from "./meter";
-import { PROMPT_VERSION, PROPOSED_FIELDS, PROPOSE_SYSTEM, Proposal, type Reviewed, acceptancePlan, proposeUser, reviewProposal } from "./propose";
+import { type EvidenceDoc, PROMPT_VERSION, PROPOSED_FIELDS, PROPOSE_SYSTEM, Proposal, type Reviewed, acceptancePlan, proposeUser, reviewProposal, withinBudget } from "./propose";
 import { type Action, type Change, type Clause, type Decision, type Entry, type EvidenceVersion, type ExceptionRefusal, type ExceptionRequest, FIELDS, type FieldKey, INCIDENT_CLAUSE, type Incident, type Member, type PolicyVersion,
   RE_EVALUATION, type System, added, affectedByPolicy, approvalBlock, cannot, decisionsAt, effectiveDateProblem, effectiveVersion, evidenceFlags, fmtDate, isDate, isTimeZone, localParts, namesToRedact,
   nextEvidenceVersion, pendingRequest, redactDeep, reviewDue, reworded, stateAt, statusAfterClose, statusAfterFiling } from "./rules";
@@ -201,9 +201,13 @@ export async function registerSystem(x: Ctx, a: { key: string; name: string; des
 
 export const getJob = (db: Sql, ws: string, id: string) =>
   db.first<Job>("SELECT id, kind, status, mode, input, error, result, created_at, updated_at FROM jobs WHERE workspace_id = ? AND id = ?", ws, id);
-const vendorNote = (db: Sql, ws: string, systemId: string) => db.first<EvidenceVersion>(
-  "SELECT id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, supersedes_id FROM evidence_versions WHERE workspace_id = ? AND system_id = ? AND evidence_key = 'vendor_note' ORDER BY version DESC LIMIT 1", ws, systemId);
-export const recordedFor = (body: string) => body === recorded.input.description;
+// Every current evidence document for a system, newest first. A version that a later one supersedes is not current.
+const currentEvidence = (db: Sql, ws: string, systemId: string) => db.all<EvidenceDoc & { evidence_key: string }>(
+  `SELECT id, title, body, statement_date, evidence_key FROM evidence_versions e WHERE workspace_id = ?1 AND system_id = ?2
+     AND NOT EXISTS (SELECT 1 FROM evidence_versions n WHERE n.workspace_id = e.workspace_id AND n.supersedes_id = e.id)
+   ORDER BY filed_at DESC, rowid DESC`, ws, systemId);
+// The recorded example was written for one input: the sample vendor note and nothing else on file.
+export const recordedFor = (docs: { evidence_key: string; body: string }[]) => docs.length === 1 && docs[0]!.evidence_key === "vendor_note" && docs[0]!.body === recorded.input.description;
 
 export async function createProposalJob(x: Ctx, systemId: string, key: string, mode: "live" | "recorded") {
   const s = await systemOf(x, systemId);
@@ -213,9 +217,9 @@ export async function createProposalJob(x: Ctx, systemId: string, key: string, m
   const existing = await getJob(x.db, x.ws, key) ?? await x.db.first<Job>(
     "SELECT id, kind, status, mode, input, error, result, created_at, updated_at FROM jobs WHERE workspace_id = ? AND status IN ('queued','running') AND input = ?", x.ws, input);
   if (existing) return { job: existing, reused: true };
-  const note = await vendorNote(x.db, x.ws, systemId);
-  if (!note) throw new Fail(422, "no_evidence", "This record has no tool description on file to read.");
-  if (mode === "recorded" && !recordedFor(note.body)) throw new Fail(422, "no_recording", "No recorded example exists for this text, and live analysis is not available in this workspace. Use the sample vendor note unchanged to see the recorded example.");
+  const docs = await currentEvidence(x.db, x.ws, systemId);
+  if (!docs.length) throw new Fail(422, "no_evidence", "This record has no evidence on file to read.");
+  if (mode === "recorded" && !recordedFor(docs)) throw new Fail(422, "no_recording", "No recorded example exists for this text, and live analysis is not available in this workspace. Use the sample vendor note unchanged to see the recorded example.");
   await x.db.run("INSERT OR IGNORE INTO jobs (workspace_id, id, kind, status, input, mode, created_at, updated_at) VALUES (?, ?, 'propose', 'queued', ?, ?, ?, ?)", x.ws, key, input, mode, x.now, x.now);
   await x.db.run("INSERT INTO audit_events (workspace_id, at, actor, action, subject, detail) VALUES (?,?,?,?,?,?)", x.ws, x.now, x.who.id, "job.create", key, JSON.stringify({ system_id: systemId, mode }));
   return { job: (await getJob(x.db, x.ws, key))!, reused: false };
@@ -230,17 +234,21 @@ export async function runJob(db: Sql, env: { ANTHROPIC_API_KEY?: string; CLAUDE_
   const { system_id } = JSON.parse(job.input) as { system_id: string };
   try {
     const sys = await db.first<System>("SELECT id, record_no, org_id, name, owner_id, version FROM systems WHERE workspace_id = ? AND id = ?", ws, system_id);
-    const note = await vendorNote(db, ws, system_id);
-    if (!sys || !note) throw new JobFailure("no_evidence");
+    const all = await currentEvidence(db, ws, system_id);
+    if (!sys || !all.length) throw new JobFailure("no_evidence");
+    // Whole documents, newest first, up to the budget. What did not fit is named to the model and to the reviewer.
+    const { included, omitted } = withinBudget(all);
+    if (!included.length) throw new JobFailure("evidence_too_large");
     const versions = await db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ?", ws);
     const tz = (await db.first<{ time_zone: string }>("SELECT time_zone FROM workspaces WHERE id = ?", ws))?.time_zone ?? "UTC";
-    const pv = effectiveVersion(versions, localParts(now(), tz).date);
+    const today = localParts(now(), tz).date;
+    const pv = effectiveVersion(versions, today);
     if (!pv) throw new JobFailure("no_policy");
     const clauses = await db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", ws, pv.version);
 
     let out: Proposal, runId: string, model: string;
     if (job.mode === "recorded") {
-      if (!recordedFor(note.body)) throw new JobFailure("no_recording");
+      if (!recordedFor(all)) throw new JobFailure("no_recording");
       out = Proposal.parse(recorded.output); runId = `recorded:${id}`; model = recorded.model;
     } else {
       runId = `${ws}:${id}`; model = env.CLAUDE_MODEL ?? DEFAULT_MODEL;
@@ -248,7 +256,7 @@ export async function runJob(db: Sql, env: { ANTHROPIC_API_KEY?: string; CLAUDE_
       // A timeout fails the job here. The ledger keeps the reservation until the call settles or a person reconciles it.
       const r = await Promise.race([
         meteredClaude(env, db, { runId, purpose: "propose", model, promptVersion: PROMPT_VERSION, system: PROPOSE_SYSTEM, schema: Proposal, maxTokens: 4000,
-          user: proposeUser({ systemName: sys.name, policyVersion: pv.version, clauses, evidenceTitle: note.title, evidenceBody: note.body }) }),
+          user: proposeUser({ systemName: sys.name, today, timeZone: tz, policyVersion: pv.version, policyEffectiveDate: pv.effective_date, clauses, documents: included, omitted }) }),
         new Promise<never>((_, no) => { timer = setTimeout(() => no(new JobFailure("timeout")), LIVE_TIMEOUT_MS); }),
       ]).finally(() => clearTimeout(timer));
       if (!r.ok) throw new JobFailure(r.reason);
@@ -256,11 +264,13 @@ export async function runJob(db: Sql, env: { ANTHROPIC_API_KEY?: string; CLAUDE_
     }
     // Cancelled while the work was in flight: the proposal is not stored.
     if ((await getJob(db, ws, id))?.status !== "running") return;
-    const reviewed = reviewProposal(out, { policyVersion: pv.version, clauses, evidenceBody: note.body, evidenceDated: !!note.statement_date });
+    const reviewed = reviewProposal(out, { policyVersion: pv.version, clauses, documents: included, omitted: omitted.map((d) => d.title), today });
+    const count = (a: string) => reviewed.findings.filter((f) => f.assessment === a).length;
     await db.run("UPDATE proposals SET status = 'dismissed', decided_at = ? WHERE workspace_id = ? AND system_id = ? AND status = 'proposed'", now(), ws, system_id);
     await db.run("INSERT INTO proposals (workspace_id, id, system_id, status, mode, run_id, model, prompt_version, policy_version, evidence_id, payload, created_at) VALUES (?,?,?,'proposed',?,?,?,?,?,?,?,?)",
-      ws, id, system_id, job.mode, runId, model, PROMPT_VERSION, pv.version, note.id, JSON.stringify(reviewed), now());
-    const result = { run_id: runId, model, prompt_version: PROMPT_VERSION, policy_version: pv.version, evidence_id: note.id, findings: reviewed.findings.length, rejected: reviewed.rejected.length,
+      ws, id, system_id, job.mode, runId, model, PROMPT_VERSION, pv.version, included[0]!.id, JSON.stringify(reviewed), now());
+    const result = { run_id: runId, model, prompt_version: PROMPT_VERSION, policy_version: pv.version, documents_read: included.length, documents_omitted: omitted.length, findings: reviewed.findings.length,
+      satisfied: count("satisfied"), gap: count("gap"), missing_evidence: count("missing_evidence"), stale_evidence: count("stale_evidence"), contradiction: count("contradiction"), rejected: reviewed.rejected.length,
       unverified: reviewed.findings.filter((f) => f.excerpt && f.excerpt_status !== "verified").length, unknown_fields: PROPOSED_FIELDS.filter((k) => reviewed.fields[k].basis === "unknown") };
     await db.run("UPDATE jobs SET status = 'reviewable', result = ?, updated_at = ? WHERE workspace_id = ? AND id = ? AND status = 'running'", JSON.stringify(result), now(), ws, id);
   } catch (e) {
@@ -289,13 +299,13 @@ export async function acceptProposal(x: Ctx, id: string, version: number) {
   const unknown = PROPOSED_FIELDS.filter((k) => p.reviewed.fields[k].basis === "unknown");
   const tx = new Tx(x).claim(s, version)
     .entry({ system_id: s.id, title: `Inventory entry proposed from the vendor note${unknown.length ? `; ${unknown.join(" and ")} left unknown` : ""}`, origin: "ai_accepted",
-      ai_source: "the vendor note supplied by the owner", policy_version: pv.version, changes, evidence: plan.evidenced.filter(has), evidence_id: p.evidence_id, run_id: p.run_id,
+      ai_source: p.reviewed.documents.length > 1 ? `${p.reviewed.documents.length} evidence documents on file` : "the vendor note supplied by the owner", policy_version: pv.version, changes, evidence: plan.evidenced.filter(has), evidence_id: p.evidence_id, run_id: p.run_id,
       status: opens.length ? null : "Awaiting review" });
   for (const f of opens) tx
     .entry({ system_id: s.id, title: `Finding opened: ${f.clause_id} ${f.clause_title}`, origin: "ai_accepted", ai_source: `policy clause ${f.clause_id} and the vendor note`,
       policy_version: pv.version, opens: [f.clause_id], status: "Finding open", run_id: p.run_id })
     .run(`INSERT INTO findings (workspace_id, id, system_id, clause_id, opened_seq, origin, assessment, evidence_id, excerpt, excerpt_status, missing, review_question, run_id) VALUES (?,?,?,?,${LAST_SEQ},'model',?,?,?,?,?,?,?)`,
-      x.ws, newId("f"), s.id, f.clause_id, x.ws, f.assessment, p.evidence_id, f.excerpt, f.excerpt_status, f.missing, f.review_question, p.run_id);
+      x.ws, newId("f"), s.id, f.clause_id, x.ws, f.assessment, f.evidence_id ?? p.evidence_id, f.excerpt, f.excerpt_status, f.missing ?? f.note, f.review_question, p.run_id);
   tx.run("UPDATE proposals SET status = 'accepted', decided_by = ?, decided_at = ? WHERE workspace_id = ? AND id = ? AND status = 'proposed'", x.who.id, x.now, x.ws, id)
     .audit("proposal.accept", id, { system_id: s.id, findings_opened: opens.map((f) => f.clause_id) });
   return { seq: await tx.commit(s) };
@@ -535,7 +545,7 @@ export async function buildSnapshot(x: Ctx, systemId: string, asOfSeq: number, s
     }),
     evidence: Object.entries(state.ev).sort((a, b) => a[1].seq - b[1].seq).map(([id, ref]) => {
       const c = clauses.find((c) => c.clause_id === id), e = w.entries.find((e) => e.seq === ref.seq)!, doc = w.evidence.find((v) => v.id === ref.evidence_id);
-      return { clause_id: id, clause_title: c?.title ?? "", entry: e.seq, entry_title: e.title, entry_date: e.entry_date, ...(c ? evidenceFlags(c, ref, at.entry_date, lookup) : { reeval: false, stale: false }),
+      return { clause_id: id, clause_title: c?.title ?? "", entry: e.seq, entry_title: e.title, entry_date: e.entry_date, ...(c ? evidenceFlags(c, ref, at.entry_date, lookup) : { reeval: false, stale: false, undated: false }),
         document_id: doc?.id ?? null };
     }),
     // Each stored document appears once, however many clauses it evidences.

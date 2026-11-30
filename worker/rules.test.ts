@@ -1,7 +1,7 @@
 // The parts the commission assigns to code, never to the model: due dates, ownership, permissions,
 // effective policy version by date, stale evidence by date, supersession, the as-of fold, redaction.
 import { describe, expect, it } from "vitest";
-import { type Clause, type Decision, type Entry, type EvidenceVersion, type PolicyVersion, addDays, clientReport, daysBetween, dueWords, inboxItems, isTimeZone, localParts, statusAfterClose, addMonths, affectedByPolicy, approvalBlock, cannot, clauseStat, decisionsAt, effectiveDateProblem,
+import { type Clause, type Decision, type Entry, type EvidenceVersion, type PolicyVersion, UNDATED_WORDS, addDays, clientReport, currency, evidenceFlags, daysBetween, dueWords, inboxItems, isTimeZone, localParts, statusAfterClose, addMonths, affectedByPolicy, approvalBlock, cannot, clauseStat, decisionsAt, effectiveDateProblem,
   effectiveVersion, isDate, isStale, namesToRedact, nextEvidenceVersion, redactDeep, redactText, reviewDue, reworded, stateAt, statusAfterFiling } from "./rules";
 import { sampleRows } from "./sample";
 
@@ -67,6 +67,23 @@ describe("stale-evidence detection by date", () => {
     const ven03 = (v: number) => S.clauses.find((c) => c.policy_version === v && c.clause_id === "VEN-03")!;
     expect(clauseStat(ven03(3), rows, "2026-11-29", l)).toMatchObject({ have: 1, total: 8, reeval: 0, stale: 0 });
     expect(clauseStat(ven03(4), rows, "2026-11-29", l)).toMatchObject({ have: 0, total: 8, reeval: 1, stale: 1 });
+  });
+});
+
+describe("undated evidence", () => {
+  it("is never called current: where a clause sets an age limit, the date is unknown and the clause is not satisfied", () => {
+    expect(currency(null, "2026-11-29", 12)).toBe("undated");
+    expect(currency("2025-06-30", "2026-11-29", 12)).toBe("stale");
+    expect(currency("2026-06-30", "2026-11-29", 12)).toBe("current");
+    expect(currency(null, "2026-11-29", null)).toBe("not_required");
+    const ven03 = S.clauses.find((c) => c.policy_version === 4 && c.clause_id === "VEN-03")!;
+    const l = { entryVersion: () => 4, clauseText: () => ven03.text, statementDate: () => null };
+    expect(evidenceFlags(ven03, { seq: 40, evidence_id: "ev-x" }, "2026-11-29", l)).toEqual({ reeval: false, stale: false, undated: true });
+    const state = { ...stateAt(S.entries, Infinity, "sys-f")!, ev: { "VEN-03": { seq: 40, evidence_id: "ev-x" } } };
+    expect(clauseStat(ven03, [{ name: "F", state }], "2026-11-29", l)).toMatchObject({ have: 0, total: 1, undated: 1, stale: 0 });
+    // The same document against a clause with no age limit counts.
+    expect(clauseStat({ ...ven03, max_age_months: null }, [{ name: "F", state }], "2026-11-29", l)).toMatchObject({ have: 1, undated: 0 });
+    expect(UNDATED_WORDS).toBe("Date unknown, cannot confirm it is current");
   });
 });
 
