@@ -6,11 +6,12 @@ import recorded from "../fixtures/recorded-proposal.json";
 import app from "./index";
 import { runJob, seedDemo } from "./domain";
 import { d1 } from "./lib";
-import { reviewDue, stateAt } from "./rules";
+import { localParts, reviewDue, stateAt } from "./rules";
+import { TIME_ZONE } from "./sample";
 
 const SECRET = "test-secret";
 const NOTE = recorded.input.description;
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = localParts(new Date(), TIME_ZONE).date;   // the workspace day, not the UTC day
 
 function world(extraEnv: Record<string, string> = {}) {
   const raw = new DatabaseSync(":memory:");
@@ -19,7 +20,12 @@ function world(extraEnv: Record<string, string> = {}) {
     run: async () => ({ meta: { changes: Number(raw.prepare(sql).run(...p).changes) } }),
     first: async () => raw.prepare(sql).get(...p) ?? null,
     all: async () => ({ results: raw.prepare(sql).all(...p) }),
-  }) }) } as unknown as D1Database;
+  }) }),
+  // D1 runs a batch as one transaction: the first failure rolls every statement back.
+  batch: async (stmts: { run(): Promise<unknown> }[]) => {
+    raw.exec("BEGIN");
+    try { for (const st of stmts) await st.run(); raw.exec("COMMIT"); } catch (e) { raw.exec("ROLLBACK"); throw e; }
+  } } as unknown as D1Database;
   const env = { DB, SESSION_SECRET: SECRET, ASSETS: { fetch: async () => new Response("<html>shell</html>") }, ...extraEnv };
   const call = async (method: string, path: string, cookie?: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await app.request(path, { method, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
@@ -68,7 +74,7 @@ describe("demo session and seed", () => {
     const s = await w.start();
     expect(s.setCookie).toMatch(/HttpOnly/i);
     expect(s.setCookie).toMatch(/SameSite=Lax/i);
-    expect(s.counts).toMatchObject({ organizations: 4, members: 7, systems: 8, policy_versions: 4, policy_clauses: 68, entries: 32, decisions: 5, evidence_versions: 8 });
+    expect(s.counts).toMatchObject({ organizations: 4, members: 7, systems: 8, policy_versions: 4, policy_clauses: 68, entries: 32, decisions: 6, evidence_versions: 8 });
     expect((await w.call("GET", "/api/session", s.cookie)).json).toMatchObject({ workspace: { kind: "demo", name: "Calder Row Advisory" }, member: { role: "reviewer" }, analysis_mode: "recorded", recorded_label: "Recorded example, not a live analysis" });
     expect((await w.call("GET", "/api/session", s.cookie.replace(/.$/, "x"))).status).toBe(401); // tampered signature
     const v = await w.ws(s.cookie);
@@ -83,8 +89,8 @@ describe("demo session and seed", () => {
     expect(reset.json.counts).toEqual(r.counts);
     const v = await w.ws(r.reviewer);
     expect(v).toMatchObject({ proposals: [], jobs: [], exports: [] });
-    expect([v.systems.length, v.entries.length, v.decisions.length]).toEqual([8, 32, 5]);
-    w.raw.exec("INSERT INTO workspaces VALUES ('pilot1','Pilot','pilot','2026-11-29',NULL)");
+    expect([v.systems.length, v.entries.length, v.decisions.length]).toEqual([8, 32, 6]);
+    w.raw.exec("INSERT INTO workspaces (id, name, kind, created_at) VALUES ('pilot1','Pilot','pilot','2026-11-29')");
     await expect(seedDemo(d1(w.env.DB), "pilot1")).rejects.toThrow(/not a demo/);
     await expect(seedDemo(d1(w.env.DB), "missing")).rejects.toThrow(/not a demo/);
   });
@@ -430,5 +436,159 @@ describe("operator ledger", () => {
     expect((await w.call("GET", "/api/admin/ledger")).status).toBe(401);
     const ok = await w.call("GET", "/api/admin/ledger", undefined, undefined, { "X-Admin-Token": "t0ken" });
     expect(ok.json).toMatchObject({ budget: { cap_nano: 30_000_000_000, settled_nano: 0, reserved_nano: 0, kill: 0 }, key_configured: false });
+  });
+});
+
+describe("atomic writes", () => {
+  it("a failure in the middle of an approval leaves no partial record: no entry, no decision, no audit event, no version bump", async () => {
+    const w = world(), s = await w.start(), B = "sys-b";
+    const count = () => w.raw.prepare("SELECT (SELECT COUNT(*) FROM entries WHERE workspace_id = ?1) AS entries, (SELECT COUNT(*) FROM decisions WHERE workspace_id = ?1) AS decisions, (SELECT COUNT(*) FROM audit_events WHERE workspace_id = ?1) AS audit, (SELECT version FROM systems WHERE workspace_id = ?1 AND id = 'sys-b') AS version").get(s.ws);
+    const before = count();
+    // The entry insert comes first in the batch and succeeds; the decision insert after it is made to fail.
+    w.raw.exec("CREATE TRIGGER boom BEFORE INSERT ON decisions BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    const res = await w.call("POST", `/api/systems/${B}/decision`, s.cookie, { version: 1 });
+    expect(res.status).toBe(500);
+    expect(res.json.error.code).toBe("server_error");
+    expect(count()).toEqual(before);
+    expect(await w.state(s.cookie, B)).toMatchObject({ status: "Awaiting review", decisions: [] });
+    // With the fault gone the same request, same version, goes through whole.
+    w.raw.exec("DROP TRIGGER boom");
+    expect((await w.call("POST", `/api/systems/${B}/decision`, s.cookie, { version: 1 })).status).toBe(201);
+    expect(count()).toEqual({ entries: before!.entries as number + 1, decisions: before!.decisions as number + 1, audit: before!.audit as number + 1, version: 2 });
+  });
+
+  it("the version guard is inside the transaction: a writer that lost the race changes nothing", async () => {
+    const w = world(), s = await w.start();
+    // Simulate the race the early check cannot see: the version moves after the request read it.
+    w.raw.exec("CREATE TRIGGER race BEFORE INSERT ON tx_guard BEGIN SELECT 1; END");
+    const { fileRetention } = await import("./domain");
+    const db = d1(w.env.DB), raw = w.raw;
+    const x = { db, ws: s.ws, who: { id: "m-marguerite", display_name: "Marguerite St. John-Abernathy", role: "owner" as const, org_id: "org-legal", title: null }, now: new Date().toISOString(), tz: TIME_ZONE,
+      batch: async (stmts: [string, ...unknown[]][]) => { raw.prepare("UPDATE systems SET version = 7 WHERE workspace_id = ? AND id = 'sys-e'").run(s.ws); return w.env.DB.batch(stmts.map(([sql, ...p]) => w.env.DB.prepare(sql).bind(...p))); } };
+    await expect(fileRetention(x, "sys-e", { version: 1, period: "30 days", statement_date: "2026-11-20", source: "vendor email" })).rejects.toMatchObject({ status: 409, code: "version_conflict" });
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM entries WHERE workspace_id = ?").get(s.ws)).toEqual({ n: 32 });
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM evidence_versions WHERE workspace_id = ? AND evidence_key = 'retention_statement' AND system_id = 'sys-e'").get(s.ws)).toEqual({ n: 0 });
+    expect(raw.prepare("SELECT version FROM systems WHERE workspace_id = ? AND id = 'sys-e'").get(s.ws)).toEqual({ version: 7 });
+  });
+});
+
+describe("time zone", () => {
+  it("a new entry is dated in the workspace's zone, and the instant is kept in UTC", async () => {
+    const w = world(), s = await w.start();
+    expect((await w.call("GET", "/api/session", s.cookie)).json).toMatchObject({ time_zone: "America/New_York", today: TODAY });
+    await w.call("POST", "/api/systems/sys-b/decision", s.cookie, { version: 1 });
+    const row = w.raw.prepare("SELECT entry_date, entry_time, created_at FROM entries WHERE workspace_id = ? ORDER BY seq DESC LIMIT 1").get(s.ws) as { entry_date: string; entry_time: string; created_at: string };
+    expect(row.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect({ date: row.entry_date, time: row.entry_time }).toEqual(localParts(row.created_at, "America/New_York"));
+    expect((await w.ws(s.cookie)).decisions.at(-1)).toMatchObject({ decided_date: row.entry_date, review_due_date: reviewDue(row.entry_date) });
+  });
+});
+
+describe("incidents and follow-up", () => {
+  const body = (version: number) => ({ version, what: "A summary was sent to the wrong client", discovered_date: "2026-11-27", follow_up: "Vendor to confirm how recipients are chosen", follow_up_owner: "Tobias Rennick", due_date: "2999-01-10" });
+  it("filing an incident opens a finding with a dated follow-up; only a reviewer can close it", async () => {
+    const w = world(), s = await w.start(), owner = await w.as(s.cookie, "m-tobias"), reader = await w.as(s.cookie, "m-philippa"), A = "sys-a";
+    expect((await w.call("POST", `/api/systems/${A}/incidents`, reader, body(1))).status).toBe(403);
+    expect((await w.call("POST", `/api/systems/${A}/incidents`, await w.as(s.cookie, "m-kwabena"), body(1))).status).toBe(403);
+    expect((await w.call("POST", `/api/systems/${A}/incidents`, owner, { ...body(1), due_date: "2026-01-01" })).json.error.code).toBe("bad_date");
+    expect((await w.call("POST", `/api/systems/${A}/incidents`, owner, { ...body(1), discovered_date: "2999-01-01" })).json.error.code).toBe("bad_date");
+    const filed = await w.call("POST", `/api/systems/${A}/incidents`, owner, body(1));
+    expect(filed.status).toBe(201);
+    let v = await w.ws(owner);
+    expect(v.entries.at(-1)).toMatchObject({ title: "Incident logged: A summary was sent to the wrong client", status: "Incident open", opens: ["INC-01"], evidence: ["INC-02"], actor_id: "m-tobias", origin: "human" });
+    expect(v.incidents).toEqual([expect.objectContaining({ system_id: A, opened_seq: 33, follow_up_owner: "Tobias Rennick", due_date: "2999-01-10", filed_by: "m-tobias" })]);
+    expect(stateAt(v.entries, Infinity, A)).toMatchObject({ status: "Incident open", open: ["INC-01"], decisions: ["dec-25"] });
+    expect((await w.call("POST", `/api/systems/${A}/incidents`, owner, body(2))).json.error.code).toBe("incident_open");
+    // Closing: the owner and the reader are refused, the reviewer is not. The earlier approval is still there.
+    const close = (cookie: string) => w.call("POST", `/api/systems/${A}/findings/INC-01/close`, cookie, { version: 2, note: "Vendor fixed the recipient list on 28 November." });
+    expect((await close(owner)).json.error).toMatchObject({ code: "forbidden", message: expect.stringMatching(/closed by a reviewer/) });
+    expect((await close(reader)).status).toBe(403);
+    expect((await close(s.cookie)).status).toBe(201);
+    v = await w.ws(owner);
+    expect(v.entries.at(-1)).toMatchObject({ closes: ["INC-01"], actor_id: "m-imogen", status: "Approved" });
+    expect(stateAt(v.entries, Infinity, A)).toMatchObject({ status: "Approved", open: [], decisions: ["dec-25"] });
+    expect((await w.call("POST", `/api/systems/${A}/findings/INC-01/close`, s.cookie, { version: 3, note: "again" })).json.error.code).toBe("not_open");
+  });
+});
+
+describe("exception requests", () => {
+  it("the owner asks with a scope and an expiry date; a reviewer's decision grants it and records owner, scope, expiry and policy version", async () => {
+    const w = world(), s = await w.start(), owner = await w.as(s.cookie, "m-marguerite"), E = "sys-e";
+    const ask = (cookie: string, extra: object = {}) => w.call("POST", `/api/systems/${E}/exception-requests`, cookie,
+      { version: 1, clause_id: "RET-02", reason: "The vendor's written answer is promised for January.", scope: "Intake line only, calls from existing clients", lapses_date: "2999-01-31", ...extra });
+    expect((await ask(s.cookie)).status).toBe(403);                               // a reviewer does not request for the owner
+    expect((await ask(owner, { lapses_date: TODAY })).json.error.code).toBe("bad_date");
+    expect((await ask(owner, { clause_id: "VEN-01" })).json.error.code).toBe("not_open");
+    const asked = await ask(owner);
+    expect(asked.status).toBe(201);
+    expect(await w.state(owner, E)).toMatchObject({ status: "Exception requested", open: ["RET-02"], decisions: [] });
+    // The owner cannot grant their own request.
+    expect((await w.call("POST", `/api/systems/${E}/decision`, owner, { version: 2, exception_request_id: asked.json.request_id })).status).toBe(403);
+    expect((await w.call("POST", `/api/systems/${E}/decision`, s.cookie, { version: 2, exception_request_id: "exr_nope" })).json.error.code).toBe("no_request");
+    const granted = await w.call("POST", `/api/systems/${E}/decision`, s.cookie, { version: 2, exception_request_id: asked.json.request_id });
+    expect(granted.status).toBe(201);
+    const v = await w.ws(owner);
+    expect(v.decisions.at(-1)).toMatchObject({ kind: "Approved with exception", decided_by: "m-imogen", owner_name: "Marguerite St. John-Abernathy", scope: "Intake line only, calls from existing clients",
+      exception_clause: "RET-02", exception_reason: "The vendor's written answer is promised for January.", exception_lapses_date: "2999-01-31", policy_version: 3, policy_effective_date: "2026-09-01" });
+    expect(v.entries.at(-1).title).toBe("Approved under policy v3 with one exception (RET-02 until 31 January 2999)");
+    expect(stateAt(v.entries, Infinity, E)).toMatchObject({ status: "Approved", open: ["RET-02"] });
+    // Granted once: the request is no longer pending.
+    expect((await w.call("POST", `/api/systems/${E}/decision`, s.cookie, { version: 3, exception_request_id: asked.json.request_id })).json.error.code).toBe("no_request");
+  });
+});
+
+describe("client report", () => {
+  const parse = (text: string) => text.trim().split("\r\n").map((line) => { const cells: string[] = []; line.replace(/("([^"]|"")*"|[^,]*)(,|$)/g, (_, c: string) => { cells.push(c.startsWith('"') ? c.slice(1, -1).replace(/""/g, '"') : c); return ""; }); return cells.slice(0, 10); });
+  it("exports one formula-safe CSV row per client organisation, and reopens with the same numbers the screen computes", async () => {
+    const w = world(), s = await w.start();
+    // A hostile organisation name must not become a formula when the file is opened in a spreadsheet.
+    w.raw.prepare("UPDATE organizations SET name = ? WHERE workspace_id = ? AND id = 'org-books'").run('=HYPERLINK("http://evil.example","Marlow, Street")', s.ws);
+    const res = await w.call("GET", "/api/reports/clients.csv", s.cookie);
+    expect(res.status).toBe(200);
+    expect(res.res.headers.get("content-type")).toMatch(/text\/csv/);
+    expect(res.res.headers.get("content-disposition")).toBe(`attachment; filename="proofline-clients-${TODAY}.csv"`);
+    const rows = parse(res.text);
+    expect(rows[0]).toEqual(["Client organisation", "Systems", "Approved", "Open findings", "Overdue reviews", "Overdue items", "Evidence on file (clauses)", "Evidence possible (clauses)", "Policy version", "As of"]);
+    expect(rows).toHaveLength(5);
+    expect(rows[1]!.slice(0, 4)).toEqual(["Harrow & Finch Creative Agency", "2", "1", "1"]);
+    expect(rows[1]!.slice(6, 9)).toEqual(["23", "36", "v3"]);
+    expect(rows[4]![0]).toBe(`'=HYPERLINK("http://evil.example","Marlow, Street")`);
+    for (const r of rows.slice(1)) expect(r[0]).not.toMatch(/^[=+\-@]/);
+    // An owner sees only their own client; a reader of the partner's workspace sees all four.
+    const own = parse((await w.call("GET", "/api/reports/clients.csv", await w.as(s.cookie, "m-ngozi"))).text);
+    expect(own.map((r) => r[0])).toEqual(["Client organisation", "Okonkwo-Lindqvist Dental Partnership"]);
+    expect((await w.call("GET", "/api/reports/clients.csv")).status).toBe(401);
+  });
+});
+
+describe("pilot interest", () => {
+  const form = { email: "Ops.Lead@example.org", organisation: "Example Managed Services", note: "Eight clients, mostly meeting tools.", consent: true };
+  it("stores a consented request privately, once per address, with no route that reads it back", async () => {
+    const w = world();
+    expect((await w.call("POST", "/api/pilot-interest", undefined, { ...form, consent: false })).status).toBe(400);
+    expect((await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: "not-an-address" })).status).toBe(400);
+    expect((await w.call("POST", "/api/pilot-interest", undefined, form)).status).toBe(201);
+    expect((await w.call("POST", "/api/pilot-interest", undefined, form)).status).toBe(201);
+    expect(w.raw.prepare("SELECT email, organisation, note, consent FROM pilot_interest").all()).toEqual([{ email: "ops.lead@example.org", organisation: "Example Managed Services", note: "Eight clients, mostly meeting tools.", consent: 1 }]);
+    const s = await w.start();
+    for (const path of ["/api/pilot-interest", "/api/pilot_interest", "/api/admin/pilot-interest"]) expect((await w.call("GET", path, s.cookie)).status).toBe(404);
+    expect(JSON.stringify((await w.ws(s.cookie)))).not.toContain("example.org");
+  });
+  it("is capped per hour", async () => {
+    const w = world();
+    for (let i = 0; i < 20; i++) expect((await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: `p${i}@example.org` })).status).toBe(201);
+    const over = await w.call("POST", "/api/pilot-interest", undefined, { ...form, email: "one-more@example.org" });
+    expect(over.status).toBe(429);
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM pilot_interest").get()).toEqual({ n: 20 });
+  });
+});
+
+describe("indexing", () => {
+  it("only the marketing routes may be indexed", async () => {
+    const w = world(), s = await w.start();
+    for (const p of ["/", "/pricing"]) { const r = await w.call("GET", p); expect(r.status).toBe(200); expect(r.res.headers.get("x-robots-tag")).toBeNull(); }
+    for (const p of ["/workspace", "/inbox", "/clients", "/packet/abc"]) expect((await w.call("GET", p)).res.headers.get("x-robots-tag")).toBe("noindex");
+    expect((await w.call("GET", "/api/session", s.cookie)).res.headers.get("x-robots-tag")).toBe("noindex");
+    expect((await w.call("GET", "/")).res.headers.get("content-security-policy")).toMatch(/default-src 'self'/);
   });
 });

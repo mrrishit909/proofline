@@ -1,7 +1,7 @@
 // The parts the commission assigns to code, never to the model: due dates, ownership, permissions,
 // effective policy version by date, stale evidence by date, supersession, the as-of fold, redaction.
 import { describe, expect, it } from "vitest";
-import { type Clause, type Decision, type Entry, type EvidenceVersion, type PolicyVersion, addMonths, affectedByPolicy, approvalBlock, cannot, clauseStat, decisionsAt, effectiveDateProblem,
+import { type Clause, type Decision, type Entry, type EvidenceVersion, type PolicyVersion, addDays, clientReport, daysBetween, dueWords, inboxItems, isTimeZone, localParts, statusAfterClose, addMonths, affectedByPolicy, approvalBlock, cannot, clauseStat, decisionsAt, effectiveDateProblem,
   effectiveVersion, isDate, isStale, namesToRedact, nextEvidenceVersion, redactDeep, redactText, reviewDue, reworded, stateAt, statusAfterFiling } from "./rules";
 import { sampleRows } from "./sample";
 
@@ -179,5 +179,88 @@ describe("the sample itself", () => {
   });
   it("every entry carries a person, except none are rule entries in the seed", () => {
     for (const e of S.entries as Entry[]) { expect(e.actor_id).toBeTruthy(); expect(e.origin).not.toBe("rule"); }
+  });
+});
+
+describe("calendar days in the workspace's time zone", () => {
+  it("an instant just before and just after local midnight lands on the right local day", () => {
+    // New York is UTC-5 in November: local midnight is 05:00 UTC.
+    expect(localParts("2026-11-30T04:59:59Z", "America/New_York")).toEqual({ date: "2026-11-29", time: "23:59" });
+    expect(localParts("2026-11-30T05:00:00Z", "America/New_York")).toEqual({ date: "2026-11-30", time: "00:00" });
+    // The same instant is already the next day in UTC, and the day after in Kolkata.
+    expect(localParts("2026-11-30T03:10:00Z", "America/New_York").date).toBe("2026-11-29");
+    expect(localParts("2026-11-30T03:10:00Z", "UTC").date).toBe("2026-11-30");
+    expect(localParts("2026-11-29T18:29:59Z", "Asia/Kolkata")).toEqual({ date: "2026-11-29", time: "23:59" });
+    expect(localParts("2026-11-29T18:30:00Z", "Asia/Kolkata")).toEqual({ date: "2026-11-30", time: "00:00" });
+  });
+  it("follows daylight saving: London is UTC+1 in June and UTC in December", () => {
+    expect(localParts("2026-06-30T23:30:00Z", "Europe/London")).toEqual({ date: "2026-07-01", time: "00:30" });
+    expect(localParts("2026-12-31T23:30:00Z", "Europe/London")).toEqual({ date: "2026-12-31", time: "23:30" });
+  });
+  it("a due date computed from a late-evening approval uses the local day, across a year end", () => {
+    const day = localParts("2027-01-01T04:30:00Z", "America/New_York").date;   // 23:30 on 31 December in New York
+    expect(day).toBe("2026-12-31");
+    expect(reviewDue(day)).toBe("2027-12-31");
+    expect(reviewDue(localParts("2027-01-01T04:30:00Z", "UTC").date)).toBe("2028-01-01");
+  });
+  it("knows a real zone from a made-up one, and does day arithmetic without a clock", () => {
+    expect(isTimeZone("America/New_York")).toBe(true);
+    expect(isTimeZone("Mars/Olympus")).toBe(false);
+    expect(addDays("2026-12-25", 10)).toBe("2027-01-04");
+    expect(addDays("2028-02-28", 1)).toBe("2028-02-29");
+    expect(daysBetween("2026-11-29", "2026-12-01")).toBe(2);
+    expect(daysBetween("2026-12-01", "2026-11-29")).toBe(-2);
+  });
+});
+
+describe("review inbox", () => {
+  const book = { ...S, incidents: [], exception_requests: [] };
+  const items = inboxItems(book, "2026-11-29");
+  it("is ordered by due date, earliest first, with every due date computed from recorded dates", () => {
+    expect(items.map((i) => i.due)).toEqual(items.map((i) => i.due).slice().sort());
+    const of = (sys: string, kind: string) => items.filter((i) => i.system_id === sys && i.kind === kind);
+    expect(of("sys-d", "finding").map((i) => [i.clause_id, i.due, i.days])).toEqual([["DAT-02", "2026-09-13", -77], ["RET-02", "2026-09-13", -77], ["VEN-02", "2026-09-13", -77]]);   // opened 14 August + 30 days
+    expect(of("sys-e", "finding")[0]).toMatchObject({ clause_id: "RET-02", due: "2026-12-03", days: 4 });                                  // opened 3 November + 30 days
+    expect(of("sys-b", "awaiting_review")[0]).toMatchObject({ clause_id: "HUM-02", due: "2026-12-05", days: 6 });                          // filed 25 November + 10 days
+    expect(of("sys-a", "review_due")[0]).toMatchObject({ due: "2027-10-14", days: 319 });
+    expect(of("sys-h", "exception")[0]).toMatchObject({ clause_id: "RET-02", due: "2026-12-31" });
+    expect(of("sys-c", "exception")[0]).toMatchObject({ clause_id: "RET-01", due: "2027-01-31" });                                          // the superseding decision's date, not the first one's
+    expect(of("sys-c", "review_due")[0]).toMatchObject({ due: "2027-11-27" });
+  });
+  it("says overdue in words", () => {
+    expect(dueWords(-77)).toBe("Overdue by 77 days");
+    expect(dueWords(-1)).toBe("Overdue by 1 day");
+    expect(dueWords(0)).toBe("Due today");
+    expect(dueWords(1)).toBe("Due in 1 day");
+    expect(inboxItems(book, "2027-10-15").find((i) => i.system_id === "sys-a" && i.kind === "review_due")!.days).toBe(-1);
+  });
+  it("an incident follow-up is due on its own date, and a pending exception request waits for a reviewer", () => {
+    const e = (seq: number, system_id: string, patch: Partial<Entry>): Entry => ({ seq, system_id, entry_date: "2026-11-28", entry_time: null, title: "", actor_id: "m-tobias", origin: "human", ai_source: null,
+      policy_version: 3, status: null, changes: null, evidence: [], opens: [], answers: [], closes: [], evidence_id: null, decision_id: null, run_id: null, ...patch });
+    const more = { ...book, entries: [...S.entries, e(33, "sys-a", { opens: ["INC-01"], status: "Incident open" }), e(34, "sys-e", { status: "Exception requested" })],
+      incidents: [{ id: "i1", system_id: "sys-a", opened_seq: 33, what: "Wrong recipient", discovered_date: "2026-11-27", follow_up: "Vendor to confirm", follow_up_owner: "Tobias Rennick", due_date: "2026-12-12", filed_by: "m-tobias" }],
+      exception_requests: [{ id: "x1", system_id: "sys-e", clause_id: "RET-02", reason: "r", scope: "s", lapses_date: "2027-01-31", requested_by: "m-marguerite", requested_seq: 34 }] };
+    const got = inboxItems(more, "2026-11-29");
+    expect(got.find((i) => i.kind === "incident")).toMatchObject({ system_id: "sys-a", due: "2026-12-12", days: 13, what: "Incident follow-up: Vendor to confirm" });
+    expect(got.find((i) => i.system_id === "sys-e" && i.kind === "exception")).toMatchObject({ clause_id: "RET-02", due: "2026-12-08", what: expect.stringMatching(/^Exception requested/) });
+    expect(got.some((i) => i.system_id === "sys-e" && i.kind === "finding")).toBe(false);
+  });
+  it("closing the last open finding returns an approved record to Approved, and an undecided one to Registered", () => {
+    expect(statusAfterClose({ ...stateAt(S.entries, 25, "sys-a")!, open: ["INC-01"] }, "INC-01")).toBe("Approved");
+    expect(statusAfterClose(stateAt(S.entries, Infinity, "sys-e")!, "RET-02")).toBe("Registered");
+    expect(statusAfterClose(stateAt(S.entries, Infinity, "sys-d")!, "RET-02")).toBe("Finding open");
+  });
+});
+
+describe("client report", () => {
+  it("counts systems, open findings, overdue reviews and evidence per client organisation", () => {
+    const r = clientReport({ ...S, incidents: [], exception_requests: [] }, "2026-11-29");
+    expect(r.map((x) => [x.name, x.systems, x.approved, x.open_findings, x.overdue_reviews, x.overdue_items, x.evidence_have, x.evidence_total])).toEqual([
+      ["Harrow & Finch Creative Agency", 2, 1, 1, 0, 0, 23, 36],
+      ["Okonkwo-Lindqvist Dental Partnership", 2, 1, 4, 0, 3, 19, 36],
+      ["Tidewater Community Legal Clinic", 2, 1, 1, 0, 0, 23, 36],
+      ["Marlow Street Bookkeeping Cooperative", 2, 1, 2, 0, 0, 22, 36]]);
+    // A year on, every review that was due has passed its date.
+    expect(clientReport({ ...S, incidents: [], exception_requests: [] }, "2027-12-01").map((x) => x.overdue_reviews)).toEqual([2, 1, 1, 2]);
   });
 });

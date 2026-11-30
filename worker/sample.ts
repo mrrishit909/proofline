@@ -5,6 +5,8 @@ import { type Basis, type Change, type Clause, type Decision, type Entry, type E
   effectiveVersion, fmtDate, reviewDue } from "./rules";
 
 export const PARTNER = "Calder Row Advisory";
+// Calendar days in the sample are days in this zone. New entries are dated in it too.
+export const TIME_ZONE = "America/New_York";
 const IM = "Imogen Adeyemi-Clarke", DV = "Dmitri Vasilakopoulos-Hartmann", TR = "Tobias Rennick",
   NO = "Dr. Ngozi Okonkwo-Lindqvist", MS = "Marguerite St. John-Abernathy", KO = "Kwabena Osei";
 
@@ -98,7 +100,7 @@ const E: E0[] = [
     p: { retention: ["30 days, per practice note dated 8 April 2026", K], scope: ["Reminders and recalls only; never treatment advice", K] },
     evd: { key: "practice_note", title: "Front desk procedure and retention note", date: "2026-04-08", source: "practice note",
       body: "Practice note dated 8 April 2026.\nThe duty receptionist reads every reminder and recall letter before it is sent and initials the day sheet.\nChairside Messages keeps message drafts for 30 days and then deletes them." } },
-  { d: "2026-04-27", t: "14:15", r: "C", title: "Approved under policy v2 with one exception", by: IM, st: "Approved", ev: ["REV-01", "REV-02", "DAT-02"], close: ["HUM-01"],
+  { d: "2026-04-27", t: "14:15", r: "C", title: "Approved under policy v2 with one exception", by: IM, st: "Approved", ev: ["REV-01", "REV-02", "DAT-02"], close: ["HUM-01"], open: ["RET-01"],
     dec: { kind: "Approved with exception", scope: "Reminders and recalls only; never treatment advice", exc: ["RET-01", "Storage region not confirmed by the vendor.", "2026-11-30"] } },
   { d: "2026-05-06", r: "H", title: "System registered: Member FAQ chatbot", by: KO, st: "Registered", ev: ["INV-01", "OWN-01", "OWN-02", "VEN-01", "VEN-02"],
     p: { system: ["Member FAQ chatbot", K], vendor: ["Answerwell Ltd", K], purpose: U, owner: [KO, K], contact: ["kwabena@marlowstreet.example", K], data: U, scope: U, retention: U, due: U } },
@@ -109,7 +111,7 @@ const E: E0[] = [
     evd: { key: "vendor_terms", title: "Polyglot Desk terms of use", date: "2026-05-21", source: "vendor terms",
       body: "Polyglot Desk GmbH terms of use, dated 21 May 2026.\nText submitted for translation is processed in Germany and is not stored after the session ends." } },
   { d: "2026-06-04", r: "F", title: "Finding opened: vendor subprocessor list not on file", by: DV, ai: 1, src: "the vendor terms", open: ["VEN-03"], st: "Finding open" },
-  { d: "2026-06-18", t: "09:05", r: "H", title: "Approved under policy v2 with one exception", by: DV, st: "Approved", ev: ["REV-01", "REV-02"],
+  { d: "2026-06-18", t: "09:05", r: "H", title: "Approved under policy v2 with one exception", by: DV, st: "Approved", ev: ["REV-01", "REV-02"], open: ["RET-02"],
     p: { scope: ["Public website only; no account data", K] }, dec: { kind: "Approved with exception", scope: "Public website only; no account data", exc: ["RET-02", "The vendor has not said how long chat logs are kept.", "2026-12-31"] } },
   // build: the list is dated 30 June 2025 (the prototype said 2026), so the 12-month rule in v4 has a stale document to find.
   { d: "2026-07-09", r: "F", title: "Subprocessor list filed (dated 30 June 2025)", by: MS, ev: ["VEN-03"], answers: ["VEN-03"], st: "Awaiting review",
@@ -149,7 +151,9 @@ const E: E0[] = [
   { d: "2026-11-25", r: "B", title: "Client disclosure wording filed; review requested", by: TR, ev: ["HUM-02", "HUM-01"], answers: ["HUM-02"], st: "Awaiting review",
     evd: { key: "disclosure_wording", title: "Client disclosure wording", date: "2026-11-25", source: "agency contract template",
       body: "Contract template clause dated 25 November 2026.\nFirst drafts of campaign copy may be prepared with an AI drafting tool. An account lead edits and approves every draft before it is sent to you." } },
-  { d: "2026-11-27", t: "15:50", r: "C", title: "Exception reviewed and extended to 31 January 2027", by: IM, ev: ["EXC-01"] },
+  // build: the extension is a second decision that supersedes the first, so the new lapse date is a recorded fact and not only a title.
+  { d: "2026-11-27", t: "15:50", r: "C", title: "Exception reviewed and extended to 31 January 2027", by: IM, st: "Approved", ev: ["EXC-01"],
+    dec: { kind: "Approved with exception", scope: "Reminders and recalls only; never treatment advice", exc: ["RET-01", "Storage region still not confirmed by the vendor; reply promised for January.", "2027-01-31"] } },
 ];
 
 export const LANDING_SYSTEM = "sys-a";   // the record the landing page opens with
@@ -184,8 +188,8 @@ export function sampleRows() {
       evidence.push({ id: evidence_id, system_id, evidence_key: e.evd.key, version: (prev?.version ?? 0) + 1, title: e.evd.title, body: e.evd.body, statement_date: e.evd.date,
         source: e.evd.source, filed_by: actor.id, filed_at: e.d, supersedes_id: prev?.id ?? null });
     }
-    for (const c of e.open ?? []) findings.push({ id: `f-${seq}-${c}`, system_id, clause_id: c, opened_seq: seq, origin: e.ai ? "model" : "reviewer", assessment: "gap",
-      evidence_id: null, excerpt: null, excerpt_status: "none", missing: e.title.replace(/^[^:]+: /, ""), review_question: null, run_id: null });
+    for (const c of e.open ?? []) findings.push({ id: `f-${seq}-${c}`, system_id, clause_id: c, opened_seq: seq, origin: e.ai ? "model" : "reviewer", assessment: e.dec?.exc ? "exception" : "gap",
+      evidence_id: null, excerpt: null, excerpt_status: "none", missing: e.dec?.exc ? `Covered by a dated exception. ${e.dec.exc[1]}` : e.title.replace(/^[^:]+: /, ""), review_question: null, run_id: null });
     entries.push({ seq, system_id, entry_date: e.d, entry_time: e.t ?? null, title: e.title, actor_id: actor.id, origin: e.ai ? "ai_accepted" : "human", ai_source: e.src ?? null,
       policy_version: pv.version, status: e.st ?? null, changes: Object.keys(changes).length ? changes : null, evidence: e.ev ?? [], opens: e.open ?? [], answers: e.answers ?? [],
       closes: e.close ?? [], evidence_id, decision_id, run_id: null });
