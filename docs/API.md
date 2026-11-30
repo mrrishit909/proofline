@@ -46,6 +46,8 @@ Same-origin JSON under `/api/*`, served by the Worker in `worker/index.ts`. Rule
 | `POST /api/systems/:id/incidents` | the system's owner or a reviewer | `{ version, what, discovered_date, follow_up, follow_up_owner, due_date }` | `201 { seq }`. Opens a finding against INC-01 with a dated follow-up. `422 bad_date`, `incident_open`. `incident.file` |
 | `POST /api/systems/:id/findings/:clause/close` | a reviewer who is not the owner | `{ version, note }` | `201 { seq }`. Closes that open finding; the status becomes what the remaining history implies. `422 not_open`. `finding.close` |
 | `POST /api/systems/:id/exception-requests` | the system's owner | `{ version, clause_id, reason, scope, lapses_date }` | `201 { seq, request_id }`. For an open finding with no evidence; lapse date after today. Pending until any decision follows. `exception.request` |
+| `POST /api/systems/:id/exception-requests/:rid/refuse` | a reviewer who is not the owner | `{ version, reason }` | `201 { seq }`. Adds "Exception refused" with the reason; the finding stays open and the owner may ask again. `422 no_request`. `exception.refuse` |
+| `PUT /api/workspace/settings` | reviewer | `{ time_zone }` (IANA name) | `200 { time_zone, today }`. New entries are dated in the new zone; recorded days do not move. `422 bad_time_zone`. `workspace.time_zone` |
 | `POST /api/systems/:id/reopen` | the owner or a reviewer | `{ version, reason }` | `201 { seq }`. Adds an entry; the decision row is untouched. `422 no_decision`, `already_reopened`. `review.reopen` |
 | `POST /api/policy/:v/effect` | reviewer | none | `200 { version, effective_date, affected: [{ system_id, clauses }] }`. Effective today, never earlier. Appends one "Policy rule" entry (no actor) per decided record with evidence against a reworded clause. `409 already_in_effect`, `422 out_of_order`. `policy.in_effect` |
 
@@ -80,11 +82,11 @@ Both screens read `GET /api/workspace` (which also returns `incidents`, `excepti
 
 ## Pilot interest (public)
 
-`POST /api/pilot-interest` with `{ email, organisation, note?, consent: true }` answers `201 { received: true }`. No session. Stored in `pilot_interest`; one row per address; at most 20 accepted per hour (`429 too_many`). No route reads the table.
+`POST /api/pilot-interest` with `{ email, organisation, note?, consent: true }` answers `201 { received: true }`. No session. Stored in `pilot_interest`; one row per address; at most 20 accepted per hour in all and 3 per visitor (`429 too_many`). The visitor is a SHA-256 of the network address keyed with the server secret; the address is not stored. No route reads the table.
 
 ## Indexing
 
-`/` and `/pricing` are indexable. Every other shell route and every API response carries `X-Robots-Tag: noindex`; `robots.txt` disallows them.
+`/`, `/pricing` and `/walkthrough` are indexable. Every other shell route and every API response carries `X-Robots-Tag: noindex`; `robots.txt` disallows them.
 
 ## Operator
 
