@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { INBOX_KINDS, cannot, dueWords, fmtDate, inboxItems, type InboxKind } from "../worker/rules";
 import { useApi, type Workspace as Data } from "./api";
-import { Failure, Link, useApp, useUrl } from "./main";
+import { Failure, Link, Wordmark, useApp, useUrl } from "./main";
 import { TopBar } from "./TopBar";
 
 export function Inbox() {
@@ -12,7 +12,12 @@ export function Inbox() {
   const [client, setClient] = useState(url.searchParams.get("client") ?? "all");
   const [kind, setKind] = useState<"all" | InboxKind>("all");
   const me = session!.member, d = w.data;
-  if (!d) return <div className="page"><main id="main" className="page-body">{w.error ? <Failure error={w.error} retry={w.reload} /> : <p className="state-load" aria-busy="true">Loading the inbox</p>}</main></div>;
+  if (!d) return (
+    <div className="plain">
+      <header className="plain-top"><Wordmark label="Proofline, back to the opening page" /></header>
+      <main id="main" className="plain-body">{w.error ? <Failure error={w.error} retry={w.reload} /> : <p className="state-load" aria-busy="true">Loading the inbox</p>}</main>
+    </div>
+  );
   const all = inboxItems(d, session!.today), items = all.filter((i) => (client === "all" || i.org_id === client) && (kind === "all" || i.kind === kind));
   const overdue = items.filter((i) => i.days < 0).length;
   const sys = (id: string) => d.systems.find((s) => s.id === id)!, org = (id: string) => d.organizations.find((o) => o.id === id)?.name ?? "";

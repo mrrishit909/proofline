@@ -12,6 +12,8 @@ Same-origin JSON under `/api/*`, served by the Worker in `worker/index.ts`. Rule
 - **Errors.** `{ "error": { "code", "message", ...extra } }`.
 - **Optimistic concurrency.** Each system has a `version`, bumped by every entry. Mutations send the version they read; a mismatch is `409 version_conflict` with `current_version`, and nothing is written.
 - **Idempotency.** Registration, proposal jobs and exports take a client `idempotency_key` (8 to 64 of `A-Za-z0-9_-`). Repeating a key returns the first result with `reused: true`.
+- **Atomic writes.** Each mutation is one D1 `batch` (one transaction): the version guard, the history entry, any decision, evidence, incident or request row, and the audit event are all written or none is. A stale version fails a CHECK inside the batch (`tx_guard`), so a writer that lost a race changes nothing.
+- **Time.** Instants (`created_at`, `filed_at`) are stored in UTC. Calendar days (`entry_date`, decision and due dates, "today") are days in the workspace's `time_zone` (IANA name; the sample uses `America/New_York`). `entry_time` is the local wall time and is null when it was not recorded.
 - **History is append-only.** `entries`, `decisions` and `exports` have database triggers that abort any UPDATE. The record as of an entry is `stateAt(entries, seq, system)`.
 - **Audit.** Every mutation writes `audit_events` (`GET /api/audit`).
 - **Headers.** `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`.
@@ -23,7 +25,7 @@ Same-origin JSON under `/api/*`, served by the Worker in `worker/index.ts`. Rule
 | `POST /api/demo/start` | anyone | `{ role? }` (default reviewer) | `201 { workspace_id, member, counts, expires_at }`, sets the cookie. Creates a disposable workspace and seeds the sample. `503 demo_full` at 400 live demos. |
 | `POST /api/demo/reset` | demo session | none | `200 { workspace_id, counts }`. Wipes and reseeds this workspace only. Idempotent. `403 not_demo` otherwise. |
 | `POST /api/demo/actor` | demo session | `{ member_id }` | `200 { member }`, reissues the cookie as that member. |
-| `GET /api/session` | session | | `{ workspace, member, analysis_mode: "recorded" or "live", recorded_label, today }` |
+| `GET /api/session` | session | | `{ workspace, member, analysis_mode: "recorded" or "live", recorded_label, time_zone, today }` (`today` is the workspace's local day) |
 | `GET /api/workspace` | session | | Organizations, members (no contact details), systems, policy versions and clauses, entries, decisions, evidence versions, findings, proposals awaiting a person, recent jobs, export list. Entries capped at 2000. |
 | `GET /api/audit` | session | | Last 50 audit events. |
 
@@ -40,7 +42,10 @@ Same-origin JSON under `/api/*`, served by the Worker in `worker/index.ts`. Rule
 | `POST /api/proposals/:id/accept` | the system's owner | `{ version }` | `200 { seq }`. Appends one AI-suggested entry for the inventory fields and one per finding opened. `409 already_decided`. `proposal.accept` |
 | `POST /api/proposals/:id/dismiss` | the system's owner | none | `200 { dismissed: true }`. Nothing enters history. `proposal.dismiss` |
 | `POST /api/systems/:id/evidence` | the system's owner | `{ version, kind: "retention_statement", period, statement_date, source }` | `201 { seq, evidence_id }`. New evidence version (supersedes the previous one of that kind), answers an open RET-02 finding, sets status by rule. `422 bad_date` for an impossible or future date. `evidence.file` |
-| `POST /api/systems/:id/decision` | a reviewer who is not the owner and filed none of the evidence since the last decision | `{ version, exception?: { clause_id, reason, lapses_date } }` | `201 { seq, decision_id }`. Records reviewer, owner, scope, the policy version in effect today, review due date (12 months), and closes answered findings. `422 not_approvable`, `unknown_clause`, `bad_date`. `decision.approve` |
+| `POST /api/systems/:id/decision` | a reviewer who is not the owner and filed none of the evidence since the last decision | `{ version, exception?: { clause_id, reason, lapses_date } }` or `{ version, exception_request_id }` (grants the pending request; the decision takes its scope) | `201 { seq, decision_id }`. Records reviewer, owner, scope, the policy version in effect today, review due date (12 months), and closes answered findings. `422 not_approvable`, `unknown_clause`, `bad_date`. `decision.approve` |
+| `POST /api/systems/:id/incidents` | the system's owner or a reviewer | `{ version, what, discovered_date, follow_up, follow_up_owner, due_date }` | `201 { seq }`. Opens a finding against INC-01 with a dated follow-up. `422 bad_date`, `incident_open`. `incident.file` |
+| `POST /api/systems/:id/findings/:clause/close` | a reviewer who is not the owner | `{ version, note }` | `201 { seq }`. Closes that open finding; the status becomes what the remaining history implies. `422 not_open`. `finding.close` |
+| `POST /api/systems/:id/exception-requests` | the system's owner | `{ version, clause_id, reason, scope, lapses_date }` | `201 { seq, request_id }`. For an open finding with no evidence; lapse date after today. Pending until any decision follows. `exception.request` |
 | `POST /api/systems/:id/reopen` | the owner or a reviewer | `{ version, reason }` | `201 { seq }`. Adds an entry; the decision row is untouched. `422 no_decision`, `already_reopened`. `review.reopen` |
 | `POST /api/policy/:v/effect` | reviewer | none | `200 { version, effective_date, affected: [{ system_id, clauses }] }`. Effective today, never earlier. Appends one "Policy rule" entry (no actor) per decided record with evidence against a reworded clause. `409 already_in_effect`, `422 out_of_order`. `policy.in_effect` |
 
@@ -64,6 +69,22 @@ Job error codes: `no_recording`, `no_evidence`, `no_policy`, `timeout`, `refusal
 | `GET /api/exports/:id/json` | session | | The stored text as a download (`Content-Disposition: attachment`). |
 
 Redaction is applied to every string in the snapshot as the last step (`redactDeep`): names of members who are not reviewers become `[name redacted]`; any line carrying an email address or phone number becomes `[contact details redacted]`. Known ceiling: a person named in free text who is not a member, on a line with no contact detail, is not caught.
+
+## Inbox and client report
+
+Both screens read `GET /api/workspace` (which also returns `incidents`, `exception_requests` and `time_zone`) and compute with `inboxItems()` and `clientReport()` in `worker/rules.ts`. Due dates are rules in code: an open finding 30 days after it was opened, filed evidence or a request 10 days after filing, an incident follow-up on its own date, an exception on its lapse date, a review 12 months after the decision.
+
+| Method and path | Allowed | Success |
+|---|---|---|
+| `GET /api/reports/clients.csv` | session; an owner gets only their own organization | CSV download, one row per client organization: systems, approved, open findings, overdue reviews, overdue items, evidence on file and possible (clause counts), policy version, as-of day. Cells are formula-safe (`csvCell`). |
+
+## Pilot interest (public)
+
+`POST /api/pilot-interest` with `{ email, organisation, note?, consent: true }` answers `201 { received: true }`. No session. Stored in `pilot_interest`; one row per address; at most 20 accepted per hour (`429 too_many`). No route reads the table.
+
+## Indexing
+
+`/` and `/pricing` are indexable. Every other shell route and every API response carries `X-Robots-Tag: noindex`; `robots.txt` disallows them.
 
 ## Operator
 

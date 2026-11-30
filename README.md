@@ -38,19 +38,24 @@ Open http://localhost:8790 and press "See this record as it stood on any date". 
 | Append-only history, optimistic concurrency, audit log, immutable packets | Real, in `worker/domain.ts` and D1 (triggers in `migrations/0002_domain.sql`). |
 | Claude API call | Written, not exercised. `worker/meter.ts` is the only module that calls the SDK. It runs only for a pilot workspace with `ANTHROPIC_API_KEY` set. No call has been made and nothing has been spent. |
 | Evidence intake | Only a dated retention statement can be filed from the interface. |
-| Exceptions | The approval route accepts a dated exception (tested); the interface has no control for it yet. |
-| Review inbox, incident entry, policy editing, multi-client reporting, pricing page, pilot sign-in, file upload, deployment | Not built. Seeded history shows incident and exception entries read-only. |
+| Incidents, exceptions | Real. An owner or reviewer files an incident with a dated follow-up; only a reviewer closes the finding. An owner requests a dated exception; a reviewer's decision grants it. |
+| Review inbox, Clients report and CSV | Real. Computed by `inboxItems()` and `clientReport()` in `worker/rules.ts`. |
+| Pricing | A stated hypothesis, not on sale. The pilot form stores requests privately in D1; nothing reads them back. |
+| Policy editing, pilot sign-in, file upload, deployment | Not built. |
 | CI | `.github/workflows/ci.yml`: typecheck, unit tests, build, Chromium journey. Fixtures only, no secrets. Not yet run on GitHub: nothing has been pushed. |
 
 To enable live mode later: create a pilot workspace and sign-in path, set `ANTHROPIC_API_KEY` and `SESSION_SECRET` with `wrangler secret put`, confirm the model IDs and prices in `worker/meter.ts`, and run one smoke call inside the smoke budget. The public demo stays recorded either way.
 
 ## Known limits
 
-- Times on new entries are server time in UTC, so "today" can be a day ahead of a visitor west of Greenwich.
-- A mutation is several SQL statements without a transaction. The version claim runs first, so writers cannot interleave, but a crash mid-way could leave a bumped version without its entry.
+- Days and times are those of the workspace's stated time zone (the sample: America/New_York), not the visitor's. There is no screen to change the zone.
+- The proposal job's own bookkeeping (job row, proposal row) is not in one transaction; every write of history is.
+- One incident can be open per record at a time. An exception request cannot be refused in the interface, only left or superseded by a decision.
+- The pilot-interest cap is global (20 an hour), not per visitor.
 - The workspace loads its whole history in one request (capped at 2000 entries).
 - Redaction is literal: member names and lines with an email address or phone number. A person named in free text who is not a member, on a line without contact details, is not caught.
 - A record marked for re-evaluation can only be answered with a newer retention statement.
+- The phone record view hides the "After entry N" sentence so the decision fits the first screen.
 - Screen readers, real devices and 200% zoom have not been checked. WebKit was checked through Playwright, not Safari itself.
 
 ## Layout

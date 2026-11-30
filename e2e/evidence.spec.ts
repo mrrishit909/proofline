@@ -20,6 +20,11 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]] as cons
     if (w < 1280) { await menu.click(); await shot("workspace-menu"); await page.keyboard.press("Escape"); }
     if (w < 1024) { await menu.click(); await page.getByRole("button", { name: /^Policy index/ }).click(); await expect(page.getByRole("dialog", { name: "Policy index" })).toBeVisible(); await shot("workspace-index"); await page.getByRole("button", { name: "Close" }).click(); }
 
+    // The partner's screens, as the reviewer.
+    for (const to of ["inbox", "clients", "pricing"]) { await page.goto(`/${to}`); await expect(page.getByRole("heading", { level: 1 })).toBeVisible(); await shot(to); }
+    await page.goto("/workspace?entry=25");
+    await expect(page.getByRole("heading", { level: 1, name: "Meeting assistant (Notewell Scribe)" })).toBeVisible();
+
     // The Claude step: register the sample meeting assistant as its owner and stop at the proposal.
     if (w < 1280) await menu.click();
     await page.getByRole("button", { name: "Owner", exact: true }).click();
@@ -33,9 +38,6 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]] as cons
     await expect(page.getByText("Recorded example, not a live analysis", { exact: true })).toBeVisible();
     await page.locator(".proposal").scrollIntoViewIfNeeded();
     await shot("proposal");
-    for (const to of ["inbox", "clients", "pricing"]) { await page.goto(`/${to}`); await expect(page.getByRole("heading", { level: 1 })).toBeVisible(); await shot(to); }
-    await page.goBack(); await page.goBack(); await page.goBack();
-    await expect(page.locator(".proposal .rec-label")).toBeVisible();
     if (w === 1440 || w === 390) {
       await page.getByRole("button", { name: "Accept the proposal into the record" }).click();
       await expect(page.locator(".findings")).toContainText("RET-02");

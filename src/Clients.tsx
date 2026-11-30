@@ -1,15 +1,21 @@
 // The partner's view across client organizations. Counts come from clientReport() in worker/rules.ts; the CSV is the same rows from the server.
 import { clientReport, fmtDate } from "../worker/rules";
 import { useApi, type Workspace as Data } from "./api";
-import { Failure, Link, useApp } from "./main";
+import { Failure, Link, Wordmark, useApp } from "./main";
 import { TopBar } from "./TopBar";
 
 export function Clients() {
   const { session } = useApp();
   const w = useApi<Data>("/api/workspace");
   const me = session!.member, d = w.data;
-  if (!d) return <div className="page"><main id="main" className="page-body">{w.error ? <Failure error={w.error} retry={w.reload} /> : <p className="state-load" aria-busy="true">Loading the client report</p>}</main></div>;
+  if (!d) return (
+    <div className="plain">
+      <header className="plain-top"><Wordmark label="Proofline, back to the opening page" /></header>
+      <main id="main" className="plain-body">{w.error ? <Failure error={w.error} retry={w.reload} /> : <p className="state-load" aria-busy="true">Loading the client report</p>}</main>
+    </div>
+  );
   const rows = clientReport(d, session!.today).filter((r) => me.role !== "owner" || r.org_id === me.org_id);
+  const n = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
   const sum = (k: "systems" | "open_findings" | "overdue_reviews") => rows.reduce((n, r) => n + r[k], 0);
   return (
     <div className="page">
@@ -17,7 +23,7 @@ export function Clients() {
       <main id="main" className="page-body wide">
         <p className="label">{session!.workspace.name} · as of {fmtDate(session!.today)}</p>
         <h1 tabIndex={-1}>Clients</h1>
-        <p className="lede">One row per client organization: {sum("systems")} systems, {sum("open_findings")} open findings, {sum("overdue_reviews")} overdue reviews.
+        <p className="lede">One row per client organization: {n(sum("systems"), "system")}, {n(sum("open_findings"), "open finding")}, {n(sum("overdue_reviews"), "overdue review")}.
           Evidence is a count of policy clauses with something on file, across the client's systems, under policy <span className="mono">v{rows[0]?.policy_version}</span>. It is not a score.</p>
         {me.role === "owner" && <p className="readonly"><b>Your organization only.</b> An owner sees their own client; the partner's reviewers and readers see every client.</p>}
         {rows.length === 0 ? <div className="empty"><p><b>No client organizations yet.</b></p></div> : (

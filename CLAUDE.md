@@ -13,6 +13,9 @@ Commission and plan: `~/Projects/five-builds-studio/FIVE-BUILDS.md` (section 2) 
 - Only code verifies an excerpt (`worker/spans.ts`). Unverified excerpts are shown as unverified and never count as evidence. A clause ID that is not in the policy version in effect is rejected.
 - Nothing the model wrote enters history until a person accepts it. Every history row is marked "Human", "AI-suggested, accepted by <name>" or "Policy rule".
 - Packets are immutable snapshots. Redaction (`redactDeep`) runs last over every string: non-reviewer names and any line with an email address or phone number.
+- Every write of history is one D1 batch built by `Tx` in `worker/domain.ts`: guard, entry, decision or other row, audit event. Never write an entry outside a `Tx`.
+- Instants are UTC; calendar days are days in the workspace's `time_zone` (`localParts()`). Never derive a day with `toISOString().slice(0, 10)`.
+- Due dates in the inbox and the client report are computed by `inboxItems()` and `clientReport()`; nothing types one in except an incident's follow-up date and an exception's lapse date.
 - Every query is scoped by the session's `workspace_id`. Every system mutation checks `version` (409 on mismatch) and writes an audit event.
 - All text is untrusted. Zod on every body, 16 KB cap, React text rendering only. Never use `dangerouslySetInnerHTML`. No inline styles or scripts (CSP in `public/_headers`).
 - Recorded output is always labeled "Recorded example, not a live analysis". A missing key, timeout, refusal, truncation or malformed response ends a job as `failed`, never as a proposal.
@@ -41,7 +44,7 @@ Commission and plan: `~/Projects/five-builds-studio/FIVE-BUILDS.md` (section 2) 
 ## Release checklist
 
 1. `npm run typecheck`, `npm test`, `npm run e2e` all green on Chromium and WebKit.
-2. Open the screenshots in `evidence/` and read them: landing and workspace at 1440, 1024, 768 and 390; proposal, packet.
+2. Open the screenshots in `evidence/` and read them: landing, workspace, inbox, clients and pricing at 1440, 1024, 768 and 390; proposal, packet, the three state shots.
 3. Replace the placeholder `database_id` in `wrangler.jsonc`; apply migrations to a disposable D1 first.
 4. Set `SESSION_SECRET` (and the API key only when live mode is being enabled) as secrets.
 5. After deploy: check `/`, a refresh on `/workspace?entry=25`, the demo journey, a packet and its JSON, a 404, and that no paid call happened.

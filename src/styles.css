@@ -79,6 +79,7 @@ h1:focus{outline:none}
 .plain{min-height:100vh;display:flex;flex-direction:column}
 .plain-top{padding:8px 32px;border-bottom:1px solid var(--rule);min-height:60px;display:flex;align-items:center}
 .plain-body{padding:72px 32px 96px;max-width:calc(62ch + 64px);display:grid;gap:16px;justify-items:start}
+.plain-body .failure{width:100%}
 .plain-body h1{font-size:44px;line-height:48px;font-weight:300;letter-spacing:-.02em;margin-bottom:8px}
 
 /* ============ LANDING ============ */
@@ -341,7 +342,7 @@ dialog .hint b{color:var(--unknown)}
 .plain-top{gap:24px}
 .plain-top .sp{flex:1}
 .l-links{display:flex;gap:24px}
-.pricing{max-width:calc(760px + 64px);padding:56px 32px 96px}
+.pricing{max-width:calc(760px + 64px);margin:0 auto;width:100%;padding:56px 32px 96px}
 .pricing h2{font-size:21px;line-height:28px;font-weight:600;margin:48px 0 16px}
 .plan{border-top:2px solid var(--ink)}
 .plan div{display:grid;grid-template-columns:220px minmax(0,1fr);gap:4px 24px;padding:16px 0;border-bottom:1px solid var(--rule)}
@@ -369,9 +370,13 @@ dialog select{width:100%;background-color:#fff}
   .month{padding-left:24px}
   .entry{padding:14px 16px 14px 20px;grid-template-columns:32px minmax(0,1fr)}
   .bar.compact{gap:12px}
+  .proposal .fields div{grid-template-columns:minmax(0,1fr)}
+  .proposal{padding:0 16px 20px}
   .landing{grid-template-columns:minmax(0,1fr) 380px}
   .l-paper{padding:32px 40px 48px}.l-more{padding:48px 40px}.l-foot{padding:24px 40px 40px}
   .l-date{font-size:64px;line-height:68px}
+  .l-record{margin-top:32px}
+  .landing .facts{margin-top:28px}
   .facts{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 /* ---------- below 1024: index becomes a sheet ---------- */
