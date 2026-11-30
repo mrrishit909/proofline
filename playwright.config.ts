@@ -14,7 +14,8 @@ export default defineConfig({
     { name: "webkit", use: { ...devices["Desktop Safari"], viewport: { width: 1440, height: 900 } } },
   ],
   webServer: {
-    command: `node scripts/ensure-dev-vars.mjs && npm run build && npm run migrate:local && wrangler dev --port ${PORT} --inspector-port 9240`,
+    // The local D1 is disposable: start each run from an empty one, so earlier runs cannot fill the demo-workspace cap.
+    command: `rm -rf .wrangler/state && node scripts/ensure-dev-vars.mjs && npm run build && npm run migrate:local && wrangler dev --port ${PORT} --inspector-port 9240`,
     url: `http://localhost:${PORT}/`, reuseExistingServer: false, timeout: 120_000,
   },
 });

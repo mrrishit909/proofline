@@ -21,7 +21,7 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]] as cons
     if (w < 1024) { await menu.click(); await page.getByRole("button", { name: /^Policy index/ }).click(); await expect(page.getByRole("dialog", { name: "Policy index" })).toBeVisible(); await shot("workspace-index"); await page.getByRole("button", { name: "Close" }).click(); }
 
     // The partner's screens, as the reviewer.
-    for (const to of ["inbox", "clients", "pricing"]) { await page.goto(`/${to}`); await expect(page.getByRole("heading", { level: 1 })).toBeVisible(); await shot(to); }
+    for (const to of ["inbox", "clients", "pricing", "settings", "walkthrough"]) { await page.goto(`/${to}`); await expect(page.getByRole("heading", { level: 1 })).toBeVisible(); await shot(to); }
     await page.goto("/workspace?entry=25");
     await expect(page.getByRole("heading", { level: 1, name: "Meeting assistant (Notewell Scribe)" })).toBeVisible();
 
@@ -82,4 +82,22 @@ test("screenshots of a loading state, an error with retry and an empty state", a
   await page.screenshot({ path: "evidence/state-empty-1440x900.png" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: "evidence/state-empty-390x844.png" });
+});
+
+// WCAG 1.4.10 reflow (320 CSS px wide) and 1.4.4 resize (200%: a 1440x900 window zoomed to 200% has 720x450 CSS px).
+test("screenshots at 320 px and at 200% zoom for the two main screens", async ({ browser }) => {
+  for (const [name, viewport, deviceScaleFactor] of [["reflow-320", { width: 320, height: 640 }, 1], ["zoom-200", { width: 720, height: 450 }, 2]] as const) {
+    const ctx = await browser.newContext({ viewport, deviceScaleFactor, reducedMotion: "reduce", baseURL: "http://localhost:8790" });
+    const page = await ctx.newPage();
+    await page.goto("/");
+    await page.evaluate(() => document.fonts.ready);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await page.screenshot({ path: `evidence/landing-${name}.png` });
+    await page.getByRole("button", { name: "See this record as it stood on any date" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Meeting assistant (Notewell Scribe)" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await expect(page.locator(".record .decision").first()).toBeVisible();
+    await page.screenshot({ path: `evidence/workspace-${name}.png` });
+    await ctx.close();
+  }
 });

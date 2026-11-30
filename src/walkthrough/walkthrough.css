@@ -1,0 +1,69 @@
+/* Walkthrough. Scoped under .wt so the same rules work inside the app and inlined in the standalone file. */
+.wt{--plum:#2E1437;--paper:#F4F0FA;--ink:#23122B;--margin:#5E4A69;--seal:#6B2FA0;--unknown:#8A4B00;--unknown-on-plum:#F2C078;--rule:#D6CBE6;--wash:#E7DDF4;--on-plum:#EDE6F7;--on-plum-dim:#CDBEDD;
+  color:var(--ink);font:400 17px/24px "Atkinson Hyperlegible Next","Atkinson Hyperlegible",Verdana,system-ui,sans-serif;max-width:1240px;margin:0 auto;padding:40px 32px 72px;overflow-wrap:anywhere}
+.wt *{box-sizing:border-box}
+.wt h1,.wt h2,.wt p,.wt ol,.wt dl,.wt dd{margin:0;padding:0}
+.wt ol{list-style:none}
+.wt h1{font-size:44px;line-height:48px;font-weight:300;letter-spacing:-.02em;margin:8px 0 16px}
+.wt h1:focus,.wt h2:focus{outline:none}
+.wt h2{font-size:21px;line-height:28px;font-weight:600}
+.wt-label{font-size:13px;line-height:16px;letter-spacing:.06em;text-transform:uppercase;color:var(--margin);font-weight:600}
+.wt-lede{max-width:62ch;color:var(--margin);margin-bottom:32px}
+.wt-vh{position:fixed;top:0;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wt :focus-visible{outline:3px solid var(--seal);outline-offset:2px;border-radius:2px}
+.wt-policy :focus-visible{outline-color:var(--unknown-on-plum)}
+.wt-grid{display:grid;grid-template-columns:340px minmax(0,1fr) 320px;border-top:2px solid var(--ink)}
+.wt-history{border-right:1px solid var(--rule);padding:20px 0}
+.wt-history h2{padding:0 20px 12px 0}
+.wt-entry{display:grid;grid-template-columns:28px minmax(0,1fr);gap:0 8px;width:100%;text-align:left;font:inherit;color:inherit;background:none;border:0;border-left:4px solid transparent;border-top:1px solid var(--rule);padding:12px 16px 12px 8px;cursor:pointer;min-height:44px}
+.wt-entry:hover{background:#ECE5F6}
+.wt-entry[aria-current=true]{background:var(--wash);border-left-color:var(--seal)}
+.wt-entry:focus-visible{outline-offset:-3px}
+.wt-n{font-family:"Atkinson Hyperlegible Mono",ui-monospace,Menlo,Consolas,monospace;font-size:14px;color:var(--margin)}
+.wt-t{display:block;font-weight:600}
+.wt-b,.wt-d{display:block;font-size:15px;line-height:22px;color:var(--margin)}
+.wt-d{color:var(--ink)}
+.wt-mark{display:inline-flex;align-items:baseline;gap:6px;font-size:14px;line-height:20px;font-weight:600;margin-top:4px}
+.wt-mark::before{content:"";flex:none;width:9px;height:9px;border:2px solid currentColor}
+.wt-mark.human{color:var(--seal)}.wt-mark.human::before{border-radius:50%;background:currentColor}
+.wt-mark.ai{color:var(--margin)}.wt-mark.ai::before{transform:rotate(45deg) scale(.85)}
+.wt-mark.rule{color:var(--unknown)}
+.wt-record{padding:24px 32px 32px}
+.wt-record h2{font-size:28px;line-height:36px;font-weight:400;margin:8px 0 12px}
+.wt-asof{border-top:2px solid var(--ink);border-bottom:1px solid var(--rule);padding:12px 0;color:var(--margin)}
+.wt-asof b{color:var(--ink);font-weight:600}
+.wt-fields div{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 16px;padding:12px 0;border-bottom:1px solid var(--rule)}
+.wt-fields dt{font-size:13px;line-height:16px;letter-spacing:.06em;text-transform:uppercase;color:var(--margin);font-weight:600;padding-top:4px}
+.wt-fields b{font-weight:600}
+.wt-kind{font-size:13px;font-weight:600;color:var(--margin);margin-left:8px}
+.wt-amber{color:var(--unknown)}
+.wt-tag{display:block;font-size:13px;line-height:16px;font-weight:600;color:var(--seal);margin-top:2px}
+.wt-chg{animation:wt-flash 1.2s ease-out}
+@keyframes wt-flash{from{background:#DCC9F2}to{background:transparent}}
+.wt-decision{border-left:4px solid var(--seal);padding:4px 0 4px 20px;margin-top:24px;display:grid;gap:8px}
+.wt-k{font-size:28px;line-height:36px;font-weight:600}
+.wt-k small{font-size:15px;font-weight:400;color:var(--margin)}
+.wt-note{border:1px solid var(--unknown);border-left-width:4px;padding:10px 14px;font-size:15px;line-height:22px}
+.wt-note b{color:var(--unknown)}
+.wt-none{color:var(--margin);font-size:15px;margin-top:24px}
+.wt-policy{background:var(--plum);color:var(--on-plum);padding:24px;display:grid;gap:16px;align-content:start}
+.wt-dim{color:var(--on-plum-dim);font-size:15px;line-height:22px}
+.wt-amber-on{color:var(--unknown-on-plum);font-size:15px;line-height:22px;font-weight:600}
+.wt-clause{border-top:1px solid #6A4B78;border-bottom:1px solid #6A4B78;padding:12px 0;display:grid;gap:8px;font-size:15px;line-height:22px}
+.wt-id{font-weight:600;font-size:17px}
+.wt-switch{border:1px solid #6A4B78;padding:16px;display:grid;gap:12px;font-size:15px;line-height:22px;justify-items:start}
+.wt-btn{min-height:44px;padding:8px 20px;border:2px solid var(--on-plum);background:var(--on-plum);color:var(--plum);font:inherit;font-weight:600;border-radius:2px;cursor:pointer}
+@media (max-width:1023px){
+  .wt-grid{grid-template-columns:300px minmax(0,1fr)}
+  .wt-policy{grid-column:1/-1}
+}
+@media (max-width:767px){
+  .wt{font-size:16px;padding:24px 16px 56px}
+  .wt h1{font-size:28px;line-height:32px;font-weight:400}
+  .wt-grid{grid-template-columns:minmax(0,1fr)}
+  .wt-history{border-right:0;order:2}
+  .wt-record{padding:20px 0 24px;order:1}
+  .wt-policy{order:3}
+  .wt-fields div{grid-template-columns:minmax(0,1fr)}
+}
+@media (prefers-reduced-motion:reduce){.wt *{animation:none!important;transition:none!important}}

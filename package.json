@@ -10,7 +10,8 @@
     "seed": "node scripts/seed.mjs",
     "test": "vitest run",
     "e2e": "playwright test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "walkthrough": "node scripts/build-walkthrough.mjs"
   },
   "license": "UNLICENSED",
   "type": "module",

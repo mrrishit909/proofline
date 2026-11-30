@@ -162,14 +162,14 @@ select{min-height:44px;padding:6px 32px 6px 12px;border:1px solid var(--margin);
 .seg button:focus-visible{position:relative;z-index:1}
 
 /* history */
-.history{border-right:1px solid var(--rule);padding:24px 0 48px}
-.h-head{padding:0 24px 16px 32px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.history{border-right:1px solid var(--rule);padding:0 0 48px}
+.h-head{padding:24px 24px 16px 32px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .h-head h2{font-size:21px;line-height:28px;font-weight:600}
 .h-head .field{flex-wrap:wrap}
 .h-head .btn{width:100%}
 .h-head .why{margin-top:4px}
 .hcount{font-size:15px;line-height:22px;color:var(--margin)}
-.month{position:sticky;top:0;background:var(--paper);padding:12px 24px 8px 32px;border-bottom:1px solid var(--rule);z-index:1}
+.month{position:sticky;top:0;background:var(--paper);padding:12px 24px 8px 32px;border-bottom:1px solid var(--rule);z-index:3;box-shadow:0 -1px 0 var(--paper)}
 .entry{display:grid;grid-template-columns:40px minmax(0,1fr);gap:0 8px;width:100%;text-align:left;background:none;border:0;border-left:4px solid transparent;border-bottom:1px solid var(--rule);padding:14px 24px 14px 28px;cursor:pointer;min-height:44px;scroll-margin-top:48px}
 .entry:hover{background:#ECE5F6}
 .entry[aria-current=true]{background:var(--wash);border-left-color:var(--seal)}
@@ -349,6 +349,10 @@ dialog .hint b{color:var(--unknown)}
 .plan dt{font-weight:600}
 .plan dd{color:var(--margin)}
 .pilot{display:grid;gap:16px;max-width:520px}
+.settings{gap:8px;border-top:2px solid var(--ink);padding-top:20px}
+.settings label{font-weight:600;font-size:15px}
+.settings select{width:100%}
+.settings .done,.settings .err{margin-top:8px}
 .pilot label{display:grid;gap:4px;font-weight:600;font-size:15px}
 .pilot input:not([type=checkbox]),.pilot textarea{min-height:44px;padding:8px 12px;border:1px solid var(--margin);border-radius:2px;background:#fff;font-size:16px;width:100%;font-weight:400}
 .pilot .check{grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;font-weight:400;min-height:44px}
@@ -359,14 +363,16 @@ dialog select{width:100%;background-color:#fff}
 
 /* ---------- 1024 to 1279: tighter three columns ---------- */
 @media (max-width:1279px){
-  .workspace{grid-template-columns:minmax(0,1fr) 340px}
-  .panes{grid-template-columns:320px minmax(0,1fr)}
+  .workspace{grid-template-columns:minmax(0,1fr) 288px}
+  .panes{grid-template-columns:288px minmax(0,1fr)}
   .record{padding:32px 32px 96px}
   .record h1{font-size:32px;line-height:36px;font-weight:400}
   .decision .k small{display:block;margin-left:0}
-  .index{padding:24px 24px 48px}
+  .index{padding:24px 20px 48px}
+  .clauses summary{grid-template-columns:60px minmax(0,1fr) auto;gap:0 8px}
+  .clauses .body{padding-left:0}
   .bar{padding:8px 24px;gap:16px}
-  .h-head{padding:0 16px 16px 24px}
+  .h-head{padding:24px 16px 16px 24px}
   .month{padding-left:24px}
   .entry{padding:14px 16px 14px 20px;grid-template-columns:32px minmax(0,1fr)}
   .bar.compact{gap:12px}
@@ -424,8 +430,8 @@ dialog select{width:100%;background-color:#fff}
   .l-links{gap:16px}
   .panes{grid-template-columns:minmax(0,1fr);padding-bottom:64px}
   .panes[data-view=record] .history,.panes[data-view=timeline] .record{display:none}
-  .history{border-right:0;padding-top:16px}
-  .h-head{padding:0 16px 12px}
+  .history{border-right:0}
+  .h-head{padding:16px 16px 12px}
   .month{padding:10px 16px 6px}
   .none.pad{padding:16px}
   .entry{padding:14px 16px 14px 12px;grid-template-columns:32px minmax(0,1fr)}

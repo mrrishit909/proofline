@@ -5,7 +5,7 @@ import type { Member } from "../worker/rules";
 import { ApiError, api, useMedia } from "./api";
 import { Link, Wordmark, useApp, useUrl } from "./main";
 
-const NAV = [["/workspace", "Desk"], ["/inbox", "Inbox"], ["/clients", "Clients"]] as const;
+const NAV = [["/workspace", "Desk"], ["/inbox", "Inbox"], ["/clients", "Clients"], ["/settings", "Settings"]] as const;
 
 export function TopBar({ members, ownerId, inert, extra }: { members: Member[]; ownerId?: string; inert?: boolean; extra?: (close: () => void) => ReactNode }) {
   const { session, say, reload } = useApp();

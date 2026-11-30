@@ -5,8 +5,8 @@ import recorded from "../fixtures/recorded-proposal.json";
 import { type d1, newId, sha256Hex } from "./lib";
 import { PaidCallRefused, meteredClaude } from "./meter";
 import { PROMPT_VERSION, PROPOSED_FIELDS, PROPOSE_SYSTEM, Proposal, type Reviewed, acceptancePlan, proposeUser, reviewProposal } from "./propose";
-import { type Action, type Change, type Clause, type Decision, type Entry, type EvidenceVersion, type ExceptionRequest, FIELDS, type FieldKey, INCIDENT_CLAUSE, type Incident, type Member, type PolicyVersion,
-  RE_EVALUATION, type System, added, affectedByPolicy, approvalBlock, cannot, decisionsAt, effectiveDateProblem, effectiveVersion, evidenceFlags, fmtDate, isDate, localParts, namesToRedact,
+import { type Action, type Change, type Clause, type Decision, type Entry, type EvidenceVersion, type ExceptionRefusal, type ExceptionRequest, FIELDS, type FieldKey, INCIDENT_CLAUSE, type Incident, type Member, type PolicyVersion,
+  RE_EVALUATION, type System, added, affectedByPolicy, approvalBlock, cannot, decisionsAt, effectiveDateProblem, effectiveVersion, evidenceFlags, fmtDate, isDate, isTimeZone, localParts, namesToRedact,
   nextEvidenceVersion, pendingRequest, redactDeep, reviewDue, reworded, stateAt, statusAfterClose, statusAfterFiling } from "./rules";
 import { type FindingRow, PARTNER, SAMPLE_COUNTS, sampleRows } from "./sample";
 
@@ -28,7 +28,7 @@ const today = (x: Ctx) => localParts(x.now, x.tz).date;
 
 /* ---------- demo workspace: disposable, idempotent seed, reset ---------- */
 
-const WS_TABLES = ["audit_events", "exception_requests", "incidents", "exports", "proposals", "jobs", "findings", "decisions", "entries", "evidence_versions", "policy_clauses", "policy_versions", "systems", "members", "organizations"];
+const WS_TABLES = ["audit_events", "exception_refusals", "exception_requests", "incidents", "exports", "proposals", "jobs", "findings", "decisions", "entries", "evidence_versions", "policy_clauses", "policy_versions", "systems", "members", "organizations"];
 
 export async function wipeWorkspace(db: Sql, ws: string, andWorkspace = false) {
   for (const t of WS_TABLES) await db.run(`DELETE FROM ${t} WHERE workspace_id = ?`, ws);
@@ -97,6 +97,7 @@ export async function loadWorkspace(db: Sql, ws: string) {
     jobs: await db.all<Job>("SELECT id, kind, status, mode, input, error, result, created_at, updated_at FROM jobs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 20", ws),
     incidents: await db.all<Incident>("SELECT id, system_id, opened_seq, what, discovered_date, follow_up, follow_up_owner, due_date, filed_by FROM incidents WHERE workspace_id = ? ORDER BY opened_seq", ws),
     exception_requests: await db.all<ExceptionRequest>("SELECT id, system_id, clause_id, reason, scope, lapses_date, requested_by, requested_seq FROM exception_requests WHERE workspace_id = ? ORDER BY requested_seq", ws),
+    exception_refusals: await db.all<ExceptionRefusal>("SELECT request_id, system_id, refused_by, refused_seq, reason FROM exception_refusals WHERE workspace_id = ? ORDER BY refused_seq", ws),
     exports: await db.all<ExportMeta>("SELECT id, system_id, as_of_seq, created_at FROM exports WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50", ws),
   };
 }
@@ -380,6 +381,35 @@ export async function requestException(x: Ctx, systemId: string, a: { version: n
   return { seq, request_id: id };
 }
 
+const refusalsOf = (x: Ctx, systemId: string) => x.db.all<ExceptionRefusal>("SELECT request_id, system_id, refused_by, refused_seq, reason FROM exception_refusals WHERE workspace_id = ? AND system_id = ?", x.ws, systemId);
+
+// A reviewer says no. The request and the refusal both stay in the history; the finding stays open.
+export async function refuseException(x: Ctx, systemId: string, a: { version: number; request_id: string; reason: string }) {
+  const s = await systemOf(x, systemId, a.version);
+  allow(x, "approve", { owner_id: s.owner_id });
+  const requests = await x.db.all<ExceptionRequest>("SELECT id, system_id, clause_id, reason, scope, lapses_date, requested_by, requested_seq FROM exception_requests WHERE workspace_id = ? AND system_id = ?", x.ws, s.id);
+  const decisions = await x.db.all<Decision>(`SELECT ${DECISION_COLS.join(", ")} FROM decisions WHERE workspace_id = ? AND system_id = ?`, x.ws, s.id);
+  const r = pendingRequest(requests, decisions, s.id, Infinity, await refusalsOf(x, s.id));
+  if (!r || r.id !== a.request_id) throw new Fail(422, "no_request", "That exception request is not waiting for a decision on this record.");
+  const state = await stateOf(x, s), { pv } = await policyNow(x);
+  const seq = await new Tx(x).claim(s, a.version)
+    .entry({ system_id: s.id, title: `Exception refused: ${r.clause_id}. ${a.reason}`, origin: "human", policy_version: pv.version, status: statusAfterFiling(state.open, state.answered) })
+    .run(`INSERT INTO exception_refusals (workspace_id, request_id, system_id, refused_by, refused_seq, reason) VALUES (?,?,?,?,${LAST_SEQ},?)`, x.ws, r.id, s.id, x.who.id, x.ws, a.reason)
+    .audit("exception.refuse", r.id, { system_id: s.id, clause_id: r.clause_id })
+    .commit(s);
+  return { seq };
+}
+
+/* ---------- workspace settings ---------- */
+
+// The zone decides which calendar day a new entry, a decision and "today" fall on. Days already recorded do not move.
+export async function setTimeZone(x: Ctx, timeZone: string) {
+  allow(x, "settings");
+  if (!isTimeZone(timeZone)) throw new Fail(422, "bad_time_zone", "That is not a time zone this server knows. Use an IANA name such as Europe/London.");
+  await new Tx(x).run("UPDATE workspaces SET time_zone = ? WHERE id = ?", timeZone, x.ws).audit("workspace.time_zone", x.ws, { from: x.tz, to: timeZone }).commit();
+  return { time_zone: timeZone, today: localParts(x.now, timeZone).date };
+}
+
 /* ---------- decisions: only a reviewer, never the owner or the filer, never the model ---------- */
 
 export async function approve(x: Ctx, systemId: string, a: { version: number; exception?: { clause_id: string; reason: string; lapses_date: string }; exception_request_id?: string }) {
@@ -395,7 +425,7 @@ export async function approve(x: Ctx, systemId: string, a: { version: number; ex
   let exc: { clause_id: string; reason: string; lapses_date: string } | null = a.exception ?? null, scope = state.fields.scope[0] ?? "Not stated";
   if (a.exception_request_id) {
     const requests = await x.db.all<ExceptionRequest>("SELECT id, system_id, clause_id, reason, scope, lapses_date, requested_by, requested_seq FROM exception_requests WHERE workspace_id = ? AND system_id = ?", x.ws, s.id);
-    const r = pendingRequest(requests, decisions, s.id);
+    const r = pendingRequest(requests, decisions, s.id, Infinity, await refusalsOf(x, s.id));
     if (!r || r.id !== a.exception_request_id) throw new Fail(422, "no_request", "That exception request is not waiting for a decision on this record.");
     exc = { clause_id: r.clause_id, reason: r.reason, lapses_date: r.lapses_date }; scope = r.scope;
   }
