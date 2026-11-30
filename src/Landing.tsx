@@ -40,7 +40,7 @@ export function Landing() {
       <div className="l-paper">
         <div className="l-top">
           <Wordmark label="Proofline, home" />
-          <Link className="go" to="/workspace">Open the workspace</Link>
+          <span className="l-links"><Link className="go" to="/pricing">Pricing</Link><Link className="go" to="/workspace">Open the workspace</Link></span>
         </div>
         <article className="l-record" aria-labelledby="l-h">
           <p className="label">Decision record <span className="mono">{d.sys.record_no}</span> · sample data, all names fictional</p>
@@ -59,7 +59,7 @@ export function Landing() {
           </div>
           <p className="err" role="alert">{msg}</p>
         </article>
-        <p className="l-what"><strong>Proofline keeps the review record for each AI tool your clients use:</strong> who approved it, on what evidence, and under which version of the policy. When a client sends a questionnaire, the answer is already written down. Planned price: $49 per client workspace per month, five-workspace minimum (a hypothesis, not yet tested with buyers).</p>
+        <p className="l-what"><strong>Proofline keeps the review record for each AI tool your clients use:</strong> who approved it, on what evidence, and under which version of the policy. When a client sends a questionnaire, the answer is already written down. Planned price: $49 per client workspace per month, five-workspace minimum (a hypothesis, not yet tested with buyers). <Link to="/pricing">What that would include, and the pilot offer</Link></p>
       </div>
       <aside className="l-trail on-plum" aria-labelledby="l-th">
         <h2 id="l-th">Evidence trail</h2>

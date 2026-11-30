@@ -1,10 +1,11 @@
 // The as-of desk: review history, the record sheet and the plum policy index. Selecting a history entry
 // redraws the record and the index as they stood after that entry. Every action appends an entry.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { type Clause, type Decision, type Entry, FIELDS, type Lookup, type Member, type System, added, cannot, clauseStat, decisionsAt, evidenceFlags, fmtDate, monthOf, reworded,
-  stateAt, approvalBlock } from "../worker/rules";
+import { type Clause, type Decision, type Entry, FIELDS, INCIDENT_CLAUSE, type Lookup, type Member, type System, added, cannot, clauseStat, daysBetween, decisionsAt, dueWords, evidenceFlags, fmtDate,
+  localParts, monthOf, pendingRequest, reworded, stateAt, approvalBlock } from "../worker/rules";
 import { ApiError, api, newKey, useApi, useMedia, type Job, type ProposalRow, type Workspace as Data } from "./api";
 import { Failure, Wordmark, navigate, useApp } from "./main";
+import { TopBar } from "./TopBar";
 import { Act, Mark, Modal, Ver, byline, when } from "./parts";
 
 type WsData = Data & { sample_registration: { name: string; description: string; statement_date: string } | null };
@@ -16,6 +17,7 @@ const JOB_ERRORS: Record<string, string> = {
   kill_switch: "Live analysis is switched off.", no_evidence: "This record has no tool description on file to read.",
 };
 const jobError = (code: string | null) => JOB_ERRORS[code ?? ""] ?? "The analysis failed. Nothing was added to the record.";
+const localWhen = (instant: string, tz: string) => { const l = localParts(instant, tz); return { entry_date: l.date, entry_time: l.time }; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -31,21 +33,22 @@ export function Workspace({ url }: { url: URL }) {
 }
 
 function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url: URL }) {
-  const { session, say, reload: reloadSession } = useApp();
+  const { session, say } = useApp();
   const me = session!.member, demo = session!.workspace.kind === "demo";
   const phone = useMedia("(max-width:767px)"), sheetMode = useMedia("(max-width:1023px)");
   const name = (id: string | null) => d.members.find((m) => m.id === id)?.display_name ?? "Not recorded";
   const sysOf = (id: string) => d.systems.find((s) => s.id === id)!;
   const orgName = (id: string) => d.organizations.find((o) => o.id === id)?.name ?? "";
 
-  const fallback = useMemo(() => d.entries.findLast((e) => e.decision_id)?.seq ?? d.entries.at(-1)?.seq ?? 0, [d.entries]);
+  // With no entry named in the address: the newest first approval of a record, else the newest entry.
+  const fallback = useMemo(() => d.decisions.findLast((x) => !x.supersedes_id)?.entry_seq ?? d.entries.at(-1)?.seq ?? 0, [d.decisions, d.entries]);
   const [selRaw, setSel] = useState(Number(url.searchParams.get("entry")) || 0);
   const sel = d.entries.some((e) => e.seq === selRaw) ? selRaw : fallback;
   const [client, setClient] = useState("all");
   const [view, setViewState] = useState<"record" | "timeline">("record");
   const [flash, setFlash] = useState(false);
   const [sheet, setSheet] = useState(false);
-  const [dialog, setDialog] = useState<null | "register" | "retention" | "reopen">(null);
+  const [dialog, setDialog] = useState<null | "register" | "retention" | "reopen" | "incident" | "exception" | "close">(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<{ at: string; message: string } | null>(null);
   const [jobErr, setJobErr] = useState<Record<string, string>>({});
@@ -57,7 +60,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   const polling = useRef(false);
 
   // Safari does not focus a button when it is clicked, so the native dialog cannot be relied on to return focus: do it by name.
-  const OPENER = { register: "register", retention: "addret", reopen: "reopen" } as const;
+  const OPENER = { register: "register", retention: "addret", reopen: "reopen", incident: "incident", exception: "reqexc", close: "closef" } as const;
   const closeDialog = () => { if (!dialog) return; const id = OPENER[dialog]; setDialog(null); setTimeout(() => document.getElementById(id)?.focus(), 0); };
 
   const e = d.entries.find((x) => x.seq === sel);
@@ -70,7 +73,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
     setViewState(v);
     if (!quiet) say(v === "record" ? "Record shown." : "Timeline shown.");
   };
-  const closeSheet = (returnFocus = true) => { if (!sheet) return; setSheet(false); if (returnFocus) setTimeout(() => openIndexRef.current?.focus(), 0); };
+  const closeSheet = (returnFocus = true) => { if (!sheet) return; setSheet(false); if (returnFocus) setTimeout(() => document.querySelector<HTMLElement>("details.menu > summary")?.focus(), 0); };
   const select = (seq: number, from: "list" | "jump" = "jump") => {
     setSel(seq); setFlash(true); setErr(null);
     navigate(`/workspace?entry=${seq}`, true);
@@ -149,18 +152,6 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
     void pollJob(j.id).catch(() => null).finally(() => { polling.current = false; void reload(); });
   }, [d.jobs]);   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const reviewer = d.members.find((m) => m.role === "reviewer"), reader = d.members.find((m) => m.role === "reader");
-  const actAs = async (m: Member | undefined) => {
-    if (!m || m.id === me.id || busy) return;
-    setBusy("actor");
-    try {
-      await api("/api/demo/actor", "POST", { member_id: m.id });
-      await reloadSession();
-      const why = cannot("approve", m, { owner_id: e ? sysOf(e.system_id).owner_id : undefined });
-      say(`Acting as ${m.display_name}, ${m.role}. ${why || "You can approve records awaiting review."}`);
-    } catch (x) { say((x as ApiError).message); } finally { setBusy(null); }
-  };
-
   const draft = d.policy_versions.find((v) => v.status === "draft");
   const current = d.policy_versions.filter((v) => v.status === "in_effect").at(-1);
   const clausesOf = (v: number) => d.clauses.filter((c) => c.policy_version === v);
@@ -171,16 +162,6 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
 
   /* ---------- pieces of the screen ---------- */
   const sys = e ? sysOf(e.system_id) : null;
-  const roleBar = demo && (
-    <div className="who">
-      <p className="who-l" id="who-l"><span className="label">Acting as</span> <span className="who-n">{me.display_name}{sys && me.role === "owner" && me.id !== sys.owner_id ? ", owner of another record" : ""}</span></p>
-      <div className="seg" role="group" aria-labelledby="who-l">
-        {([["Owner", sys ? d.members.find((m) => m.id === sys.owner_id) : d.members.find((m) => m.role === "owner"), !!sys && me.id === sys.owner_id], ["Reviewer", reviewer, me.role === "reviewer"], ["Reader", reader, me.role === "reader"]] as const)
-          .map(([label, m, on]) => <button key={label} type="button" aria-pressed={on} aria-disabled={busy === "actor"} onClick={() => void actAs(m)}>{label}</button>)}
-      </div>
-    </div>
-  );
-
   const rows = d.entries.filter(inClient).slice().reverse();   // newest first
   const onListKey = (ev: KeyboardEvent) => {
     if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
@@ -206,7 +187,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
             {d.organizations.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
           </select>
         </div>
-        <p className="hcount">{plural(rows.length, "entry", "entries")}, newest first. Times appear only where recorded (UTC).{demo && " Sample data: AI-suggested entries are a recorded example, not a live analysis."}</p>
+        <p className="hcount">{plural(rows.length, "entry", "entries")}, newest first. Times appear only where recorded ({session!.time_zone}).{demo && " Sample data: AI-suggested entries are a recorded example, not a live analysis."}</p>
         <Act id="register" quiet why={cannot("register", me)} ok={`Registered as ${me.display_name}, owner at ${orgName(me.org_id ?? "")}.`} busy={!!busy} announce={say}
           onClick={() => { regKey.current = newKey(); setDialog("register"); }}>Register a system</Act>
         {err?.at === "register" && <p className="err" role="alert">{err.message}</p>}
@@ -237,14 +218,8 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
     </section>
   );
 
-  const bar = (
-    <header className="bar" inert={sheet}>
-      <Wordmark label="Proofline, back to the opening page" />
-      <span className="sp" />
-      {roleBar}
-      <button className="btn quiet open-index" type="button" ref={openIndexRef} aria-haspopup="dialog" onClick={() => setSheet(true)}>Index <Ver v={current?.version ?? 0} /></button>
-    </header>
-  );
+  const bar = <TopBar members={d.members} ownerId={sys?.owner_id} inert={sheet}
+    extra={(close) => sheetMode && <button className="btn quiet open-index" type="button" ref={openIndexRef} aria-haspopup="dialog" onClick={() => { close(); setSheet(true); }}>Policy index <Ver v={current?.version ?? 0} /></button>} />;
 
   const registerModal = (
     <Modal open={dialog === "register"} onClose={closeDialog} labelledBy="reg-h">
@@ -282,8 +257,8 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
       <p className="k">{x.kind}<small>{when({ entry_date: x.decided_date, entry_time: x.decided_time })}</small></p>
       <dl>
         <div><dt>Approved by</dt><dd>{name(x.decided_by)}, reviewer</dd></div>
-        <div><dt>Owner</dt><dd>{x.owner_name}</dd></div>
         <div><dt>Policy in effect</dt><dd><Ver v={x.policy_version} />, effective {fmtDate(x.policy_effective_date)}</dd></div>
+        <div><dt>Owner</dt><dd>{x.owner_name}</dd></div>
         <div><dt>Review due</dt><dd>{fmtDate(x.review_due_date)}</dd></div>
         <div className="wide"><dt>Scope</dt><dd>{x.scope}</dd></div>
         {x.exception_clause && <div className="wide"><dt>Exception</dt><dd><span className="mono">{x.exception_clause}</span>: {x.exception_reason} Lapses {fmtDate(x.exception_lapses_date!)}.</dd></div>}
@@ -316,6 +291,10 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
     </section>
   );
 
+  const request = pendingRequest(d.exception_requests, d.decisions, sys.id, sel), requestNow = pendingRequest(d.exception_requests, d.decisions, sys.id);
+  const excepted = decisionsAt(d.decisions, sys.id, Infinity).current?.exception_clause;
+  const askable = nowState.open.filter((c) => c !== INCIDENT_CLAUSE && c !== excepted && !nowState.answered.includes(c));
+  const whyClose = cannot("close", me, { owner_id: sys.owner_id });
   const findingOf = (id: string) => d.findings.filter((f) => f.system_id === sys.id && f.clause_id === id && f.opened_seq <= sel).at(-1);
   const evs = Object.entries(state.ev).sort((a, b) => a[1].seq - b[1].seq);
   const packets = d.exports.filter((x) => x.system_id === sys.id);
@@ -330,13 +309,14 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
         <div className="asof">
           <p className="when">As it stood on {when(e)}</p>
           <p>Policy in effect then: <Ver v={pv.version} />, effective {fmtDate(pv.effective_date!)}</p>
-          <p>After entry {e.seq}: {e.title}. {isLatest ? "This is the latest entry for this record." : "Later entries exist."}</p>
+          <p className="after">After entry {e.seq}: {e.title}. {isLatest ? "This is the latest entry for this record." : "Later entries exist."}</p>
           {!isLatest && <button className="btn quiet" type="button" onClick={() => select(last)}>Go to latest entry</button>}
         </div>
         <p className="status">Status at this entry: <b className={state.status === "Re-evaluation due" ? "re" : undefined}>{state.status}</b></p>
 
         {claudeStep}
 
+        <section className="dec" aria-label="Decision">
         <h2>{superseded.length ? "Decisions" : "Decision"}</h2>
         {!decision ? <p className="none">No decision had been recorded at this entry.</p> : <>
           {decisionCard(decision, true, undefined)}
@@ -354,6 +334,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
             </div>
           );
         })()}
+        </section>
 
         <h2>Inventory entry</h2>
         <dl className="fields" key={sel}>
@@ -377,14 +358,22 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
           <ul className="findings">
             {state.open.map((id) => {
               const f = findingOf(id), answered = state.answered.includes(id);
+              const inc = id === INCIDENT_CLAUSE ? d.incidents.filter((i) => i.system_id === sys.id && i.opened_seq <= sel).at(-1) : undefined;
+              const req = request?.clause_id === id ? request : null;
               return (
                 <li key={id}>
                   <span className="mono">{id}</span>
                   <span>
-                    <b>{clause(id)?.title}</b>: {answered ? "evidence filed, waiting for a reviewer to accept it" : decision?.exception_clause === id ? "covered by a dated exception" : "not evidenced"}
-                    {f?.missing && <span className="f-more">{f.missing}</span>}
-                    {f?.excerpt && <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span>}
-                    {f?.review_question && <span className="f-more"><span className="label">Review question</span> {f.review_question}</span>}
+                    <b>{clause(id)?.title}</b>: {inc ? "incident open" : answered ? "evidence filed, waiting for a reviewer to accept it" : decision?.exception_clause === id ? `covered by a dated exception until ${fmtDate(decision.exception_lapses_date!)}` : req ? "exception requested, waiting for a reviewer" : "not evidenced"}
+                    {inc ? <>
+                      <span className="f-more">{inc.what}. Discovered {fmtDate(inc.discovered_date)}.</span>
+                      <span className="f-more"><span className="label">Follow-up</span> {inc.follow_up}. Owner: {inc.follow_up_owner}. Due {fmtDate(inc.due_date)}{isLatest && <> (<span className={daysBetween(session!.today, inc.due_date) < 0 ? "x-no" : "x-ok"}>{dueWords(daysBetween(session!.today, inc.due_date))}</span>)</>}.</span>
+                    </> : <>
+                      {f?.missing && <span className="f-more">{f.missing}</span>}
+                      {f?.excerpt && <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span>}
+                      {f?.review_question && <span className="f-more"><span className="label">Review question</span> {f.review_question}</span>}
+                    </>}
+                    {req && <span className="f-more"><span className="label">Requested</span> until {fmtDate(req.lapses_date)}, by {name(req.requested_by)}. {req.reason} Scope: {req.scope}</span>}
                   </span>
                 </li>
               );
@@ -416,8 +405,15 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
             {nowState.status === "Awaiting review" && <Act id="approve" why={whyApprove || approvalBlock(nowState)} ok={`Recorded as ${me.display_name}, reviewer, dated ${fmtDate(session!.today)}. Closes ${nowState.open.length ? nowState.open.join(", ") : "no findings"}.`} busy={!!busy} announce={say}
               onClick={() => void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/decision`, "POST", { version: sys.version })).seq, () => `Approved under policy version ${current!.version} by ${me.display_name}.`)}>
               {busy === "record" ? "Recording the decision" : <>Accept the evidence and approve under policy v{current!.version}</>}</Act>}
+            {requestNow && <Act id="grant" why={whyApprove} ok={`Recorded as ${me.display_name}, reviewer, dated ${fmtDate(session!.today)}, under policy v${current!.version}. ${requestNow.clause_id} excepted until ${fmtDate(requestNow.lapses_date)}. Owner: ${name(sys.owner_id)}. Scope: ${requestNow.scope}`} busy={!!busy} announce={say}
+              onClick={() => void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/decision`, "POST", { version: sys.version, exception_request_id: requestNow.id })).seq, `Approved with one exception by ${me.display_name}. ${requestNow.clause_id} stays open until ${fmtDate(requestNow.lapses_date)}.`)}>
+              Grant the exception and approve under policy v{current!.version}</Act>}
+            {!requestNow && askable.length > 0 && <Act id="reqexc" quiet why={cannot("exception", me, { owner_id: sys.owner_id })}
+              ok={`Asks a reviewer to approve with ${askable.join(" or ")} still open until a date you name.`} busy={!!busy} announce={say} onClick={() => setDialog("exception")}>Request a dated exception</Act>}
+            {nowState.open.includes(INCIDENT_CLAUSE)
+              ? <Act id="closef" why={whyClose} ok={`Recorded as ${me.display_name}, reviewer. The incident entry and its follow-up stay in the history.`} busy={!!busy} announce={say} onClick={() => setDialog("close")}>Close the incident finding</Act>
+              : <Act id="incident" quiet why={cannot("incident", me, { owner_id: sys.owner_id })} ok="Opens a finding against INC-01 with a dated follow-up. Only a reviewer can close it." busy={!!busy} announce={say} onClick={() => setDialog("incident")}>File an incident</Act>}
             {nowState.status === "Approved" && <Act id="reopen" quiet why={cannot("reopen", me, { owner_id: sys.owner_id })} ok="Adds an entry. The decision above stays exactly as recorded." busy={!!busy} announce={say} onClick={() => setDialog("reopen")}>Reopen this review</Act>}
-            {!canFile && nowState.status !== "Awaiting review" && nowState.status !== "Approved" && <p className="none">{nowState.open.length ? `Not ready for review: ${plural(nowState.open.length, "finding")} open.` : "Nothing to do on this record right now."}</p>}
           </>}
           <Act id="export" quiet why={cannot("export", me, { owner_id: sys.owner_id })} ok={`A fixed copy of this record as of entry ${e.seq}. Names of people who are not reviewers, and contact details, are removed by rule.`} busy={!!busy} announce={say}
             onClick={() => void act("record", async () => { await api("/api/exports", "POST", { idempotency_key: newKey(), system_id: sys.id, as_of_seq: sel }); }, "Redacted packet created. Links to open and download it are below the export button.")}>
@@ -427,7 +423,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
             <ul className="packets" aria-label="Packets for this record">
               {packets.map((x) => (
                 <li key={x.id}>
-                  <span>Packet as of entry {x.as_of_seq}, created {fmtDate(x.created_at.slice(0, 10))} at {x.created_at.slice(11, 16)}</span>
+                  <span>Packet as of entry {x.as_of_seq}, created {when(localWhen(x.created_at, session!.time_zone))}</span>
                   <a href={`/packet/${x.id}`} onClick={(ev) => { ev.preventDefault(); navigate(`/packet/${x.id}`); }}>Open printable packet</a>
                   <a href={`/api/exports/${x.id}/json`} download>Download JSON</a>
                 </li>
@@ -516,6 +512,42 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
         <RetentionForm today={session!.today} cancel={closeDialog}
           submit={(f) => { setDialog(null); void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/evidence`, "POST", { version: sys.version, kind: "retention_statement", ...f })).seq,
             `Retention statement filed. Retention period is now ${f.period}.`); }} />
+      </Modal>
+      <Modal open={dialog === "incident"} onClose={closeDialog} labelledBy="inc-h">
+        <form method="dialog" className="wide-form" onSubmit={(ev) => { ev.preventDefault(); const f = new FormData(ev.currentTarget), g = (k: string) => String(f.get(k)).trim(); setDialog(null);
+          void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/incidents`, "POST", { version: sys.version, what: g("what"), discovered_date: g("discovered"), follow_up: g("follow_up"), follow_up_owner: g("owner"), due_date: g("due") })).seq,
+            "Incident logged. A finding is open with a dated follow-up. Only a reviewer can close it."); }}>
+          <h2 id="inc-h">File an incident for {sys.name}</h2>
+          <p className="hint">Wrong, harmful or leaked output. Your policy asks for it to be logged within five working days, with a named person and a date for the follow-up.</p>
+          <label>What happened <input name="what" required maxLength={200} placeholder="for example: a summary was sent to the wrong client" autoComplete="off" /></label>
+          <label>Date it was discovered <input name="discovered" type="date" required max={session!.today} defaultValue={session!.today} /></label>
+          <label>Follow-up action <input name="follow_up" required maxLength={200} placeholder="for example: vendor to confirm how recipients are chosen" autoComplete="off" /></label>
+          <label>Who will do it <input name="owner" required maxLength={120} defaultValue={name(sys.owner_id)} autoComplete="off" /></label>
+          <label>Follow-up due <input name="due" type="date" required min={session!.today} /></label>
+          <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">Log incident</button></div>
+        </form>
+      </Modal>
+      <Modal open={dialog === "exception"} onClose={closeDialog} labelledBy="exc-h">
+        <form method="dialog" className="wide-form" onSubmit={(ev) => { ev.preventDefault(); const f = new FormData(ev.currentTarget), g = (k: string) => String(f.get(k)).trim(); setDialog(null);
+          void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/exception-requests`, "POST", { version: sys.version, clause_id: g("clause"), reason: g("reason"), scope: g("scope"), lapses_date: g("lapses") })).seq,
+            "Exception requested. A reviewer decides whether to grant it."); }}>
+          <h2 id="exc-h">Request a dated exception</h2>
+          <p className="hint">An exception lets a reviewer approve while one finding stays open. It names the clause, the reason and the date it lapses. Requested as {name(sys.owner_id)}, owner; policy <Ver v={current?.version ?? 0} /> is in effect.</p>
+          <label>Finding to except <select name="clause" required>{askable.map((c) => <option key={c} value={c}>{c} {clause(c)?.title}</option>)}</select></label>
+          <label>Reason <input name="reason" required maxLength={300} placeholder="for example: the vendor's written answer is promised for January" autoComplete="off" /></label>
+          <label>Scope the approval would cover <input name="scope" required maxLength={300} defaultValue={nowState.fields.scope[0] ?? ""} autoComplete="off" /></label>
+          <label>Exception lapses on <input name="lapses" type="date" required min={session!.today} /></label>
+          <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">Request exception</button></div>
+        </form>
+      </Modal>
+      <Modal open={dialog === "close"} onClose={closeDialog} labelledBy="clo-h">
+        <form method="dialog" onSubmit={(ev) => { ev.preventDefault(); const note = String(new FormData(ev.currentTarget).get("note")).trim(); setDialog(null);
+          void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/findings/${INCIDENT_CLAUSE}/close`, "POST", { version: sys.version, note })).seq, `Incident finding closed by ${me.display_name}.`); }}>
+          <h2 id="clo-h">Close the incident finding</h2>
+          <p className="hint">Closing adds an entry in your name. The incident and its follow-up stay in the history.</p>
+          <label>What was done <input name="note" required maxLength={200} placeholder="for example: vendor fixed the recipient list on 28 November" autoComplete="off" /></label>
+          <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">Close finding</button></div>
+        </form>
       </Modal>
       <Modal open={dialog === "reopen"} onClose={closeDialog} labelledBy="reo-h">
         <form method="dialog" onSubmit={(ev) => { ev.preventDefault(); const reason = String(new FormData(ev.currentTarget).get("reason")).trim(); setDialog(null);

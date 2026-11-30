@@ -88,7 +88,7 @@ export function isStale(statementDate: string | null, asOf: string, maxAgeMonths
 
 /* ---------- permissions: '' means allowed, anything else is the reason shown to the user ---------- */
 
-export type Action = "register" | "propose" | "file" | "approve" | "close" | "reopen" | "incident" | "policy" | "export";
+export type Action = "register" | "propose" | "file" | "approve" | "close" | "reopen" | "incident" | "exception" | "policy" | "export";
 export type Actor = { id: string; display_name: string; role: Role };
 export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; filed_by?: string[] } = {}): string {
   const owns = who.role === "owner" && (ctx.owner_id === undefined || ctx.owner_id === who.id);
@@ -103,6 +103,10 @@ export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; fil
       if (who.role === "reader") return "Readers cannot close a finding. Only a reviewer can.";
       if (who.role === "owner" || ctx.owner_id === who.id) return "A finding is closed by a reviewer, not by the system's owner (clause REV-02). Switch to Reviewer to close it.";
       return "";
+    case "exception":
+      if (owns) return "";
+      if (who.role === "reviewer") return "An exception is requested by the record's owner and granted by a reviewer. Switch to Owner to request one.";
+      return who.role === "reader" ? "Readers cannot request an exception. The system's owner does." : `${notYours} Its owner requests exceptions.`;
     case "incident":
       if (who.role === "reviewer" || owns) return "";
       return who.role === "reader" ? "Readers cannot file an incident. Tell the system's owner or a reviewer." : `${notYours} Its owner or a reviewer files incidents.`;
