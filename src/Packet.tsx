@@ -102,7 +102,7 @@ export function Packet({ id }: { id: string }) {
           <h2>About this packet</h2>
           <ul className="pk-about">
             {s.redaction.rules.map((r) => <li key={r}>{r}</li>)}
-            <li>Created {fmtDate(s.created_at.slice(0, 10))} at {s.created_at.slice(11, 16)} UTC by {s.created_by.name}, {s.created_by.role}. A packet is a fixed copy: later entries and policy versions do not change it.</li>
+            <li>Created {fmtDate(s.created_local.date)} at {s.created_local.time} ({s.time_zone}) by {s.created_by.name}, {s.created_by.role}. A packet is a fixed copy: later entries and policy versions do not change it.</li>
             <li>SHA-256 of the JSON file: <span className="mono pk-hash">{p.data!.sha256}</span></li>
           </ul>
         </>}

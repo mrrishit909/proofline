@@ -6,6 +6,9 @@ import { ApiError, api, useApi, type SessionInfo } from "./api";
 import { Landing } from "./Landing";
 import { Workspace } from "./Workspace";
 import { Packet } from "./Packet";
+import { Inbox } from "./Inbox";
+import { Clients } from "./Clients";
+import { Pricing } from "./Pricing";
 
 /* ---------- routing ---------- */
 const listen = (f: () => void) => { addEventListener("popstate", f); return () => removeEventListener("popstate", f); };
@@ -15,11 +18,14 @@ export function navigate(to: string, replace = false) {
   history[replace ? "replaceState" : "pushState"](null, "", to);
   dispatchEvent(new PopStateEvent("popstate"));
 }
-export function Link({ to, children, ...rest }: { to: string; children: ReactNode; className?: string; "aria-label"?: string }) {
+export function Link({ to, children, ...rest }: { to: string; children: ReactNode; className?: string; "aria-label"?: string; "aria-current"?: "page" }) {
   const go = (e: MouseEvent) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); navigate(to); };
   return <a href={to} onClick={go} {...rest}>{children}</a>;
 }
 export const Wordmark = ({ label }: { label: string }) => <Link className="wordmark" to="/" aria-label={label}>Proof<i>line</i></Link>;
+
+const TITLES: Record<string, string> = { "/": "Proofline: review records for client AI tools", "/pricing": "Pricing hypothesis and pilot · Proofline", "/workspace": "As-of desk · Proofline",
+  "/inbox": "Review inbox · Proofline", "/clients": "Clients report · Proofline" };
 
 /* ---------- session and announcements ---------- */
 type Ctx = { session: SessionInfo | null; loading: boolean; error: ApiError | null; reload: () => Promise<void>; start: () => Promise<boolean>; say: (msg: string) => void };
@@ -41,7 +47,7 @@ function App() {
   const isPacket = path.startsWith("/packet/");
   const first = useRef(true);
   useEffect(() => {
-    document.title = path === "/" ? "Proofline: review records for client AI tools" : path === "/workspace" ? "Workspace · Proofline" : isPacket ? "Redacted review packet · Proofline" : "Page not found · Proofline";
+    document.title = TITLES[path] ?? (isPacket ? "Redacted review packet · Proofline" : "Page not found · Proofline");
     document.body.classList.toggle("ws", path === "/workspace");
     if (first.current) { first.current = false; return; }
     scrollTo(0, 0);
@@ -52,7 +58,10 @@ function App() {
     <AppCtx.Provider value={ctx}>
       <a className="skip" href="#main">Skip to content</a>
       {path === "/" ? <Landing />
+        : path === "/pricing" ? <Pricing />
         : path === "/workspace" ? <Gate><Workspace url={url} /></Gate>
+        : path === "/inbox" ? <Gate><Inbox /></Gate>
+        : path === "/clients" ? <Gate><Clients /></Gate>
         : isPacket ? <Gate><Packet id={path.slice(8)} /></Gate>
         : <NotFound />}
       <p className="vh" role="status" aria-live="polite">{live}</p>
@@ -65,6 +74,7 @@ function Gate({ children }: { children: ReactNode }) {
   const { session, loading, error, reload, start } = useApp();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  useEffect(() => { if (session) document.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true }); }, [!!session]);   // eslint-disable-line react-hooks/exhaustive-deps
   if (session) return <>{children}</>;
   if (loading) return <Plain><p className="state-load" aria-busy="true">Loading the workspace</p></Plain>;
   if (error) return <Plain><Failure error={error} retry={reload} /></Plain>;

@@ -365,7 +365,7 @@ export async function closeFinding(x: Ctx, systemId: string, a: { version: numbe
 
 export async function requestException(x: Ctx, systemId: string, a: { version: number; clause_id: string; reason: string; scope: string; lapses_date: string }) {
   const s = await systemOf(x, systemId, a.version);
-  allow(x, "file", { owner_id: s.owner_id });
+  allow(x, "exception", { owner_id: s.owner_id });
   if (!isDate(a.lapses_date) || a.lapses_date <= today(x)) throw new Fail(422, "bad_date", "An exception must lapse on a real date after today (clause EXC-01).");
   const state = await stateOf(x, s);
   if (!state.open.includes(a.clause_id) || state.answered.includes(a.clause_id)) throw new Fail(422, "not_open", `An exception needs an open finding with no evidence; ${a.clause_id} is not one on this record.`);

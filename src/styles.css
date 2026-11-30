@@ -126,13 +126,30 @@ a.go{font-weight:600;min-height:44px;display:inline-flex;align-items:center}
 .field{display:flex;align-items:center;gap:8px;font-size:15px}
 .field label{color:var(--margin);white-space:nowrap}
 select{min-height:44px;padding:6px 32px 6px 12px;border:1px solid var(--margin);border-radius:2px;background:var(--paper) url("/chevron.svg") no-repeat right 10px center;appearance:none;-webkit-appearance:none;max-width:100%;font-size:16px;min-width:0}
-.open-index{display:none}
+.nav{display:flex;gap:4px}
+.nav a,.menu-nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;color:var(--ink);font-weight:600;font-size:15px;text-decoration:none;border-bottom:3px solid transparent}
+.nav a[aria-current=page]{border-bottom-color:var(--seal);color:var(--seal)}
+.nav a:hover,.menu-nav a:hover{text-decoration:underline;text-underline-offset:3px}
+.me{display:grid;min-width:0;text-align:right;line-height:18px}
+.me-n{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.me-r{font-size:13px;color:var(--margin);letter-spacing:.02em}
+.menu{position:relative;flex:none}
+.menu summary{list-style:none;display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:8px 16px;border:2px solid var(--seal);color:var(--seal);font-weight:600;border-radius:2px;cursor:pointer}
+.menu summary::-webkit-details-marker{display:none}
+.menu summary::after{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg)}
+.menu[open] summary{background:var(--seal);color:#fff}
+.menu-body{position:absolute;right:0;top:calc(100% + 8px);z-index:8;width:min(340px,calc(100vw - 32px));background:var(--paper);border:1px solid var(--margin);border-top:4px solid var(--seal);padding:16px;display:grid;gap:12px;box-shadow:0 12px 32px rgba(46,20,55,.25)}
+.menu-body .seg button{flex:1}
+.menu-body .btn{width:100%}
+.menu-nav{display:none;border-top:1px solid var(--rule);padding-top:4px}
+.menu-nav a{display:flex;padding:0}
+.menu-nav a[aria-current=page]{color:var(--seal)}
 .panes{grid-column:1;grid-row:2;display:grid;grid-template-columns:400px minmax(0,1fr);min-height:0}
 .pane{overflow-y:auto;min-height:0;overscroll-behavior:contain}
 .viewsw{display:none}
 
 /* role switch: a labeled segmented control (design review item 5) */
-.who{display:flex;align-items:center;gap:12px;min-width:0}
+.who{display:flex;align-items:center;gap:12px;min-width:0;flex:none}
 .who-l{font-size:15px;line-height:20px;text-align:right;min-width:0}
 .who-l .label{display:block}
 .who-n{color:var(--ink)}
@@ -297,6 +314,48 @@ dialog .hint b{color:var(--unknown)}
 .pk-about{list-style:disc;padding-left:20px;font-size:15px;line-height:22px;color:var(--margin);display:grid;gap:6px}
 .pk-hash{word-break:break-all}
 
+/* ============ inbox, clients, pricing ============ */
+.page{min-height:100vh}
+.page .bar{grid-column:auto}
+.page-body{max-width:calc(880px + 64px);margin:0 auto;padding:40px 32px 96px}
+.page-body.wide{max-width:calc(1080px + 64px)}
+.page-body h1,.pricing h1{font-size:44px;line-height:48px;font-weight:300;letter-spacing:-.02em;margin:8px 0 16px}
+.lede{max-width:62ch;color:var(--margin);margin-bottom:24px}
+.lede b{color:var(--ink);font-weight:600}
+.readonly{border:1px solid var(--margin);border-left-width:4px;padding:12px 16px;margin-bottom:24px;font-size:15px;line-height:22px;max-width:62ch}
+.filters{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;border-top:2px solid var(--ink);padding:16px 0}
+.filters .hcount{margin-left:auto}
+.filters .field{min-width:0;max-width:100%}
+.empty{border-top:1px solid var(--rule);padding:32px 0;display:grid;gap:16px;justify-items:start;color:var(--margin)}
+.empty b{color:var(--ink);font-weight:600}
+.inbox li{display:grid;grid-template-columns:168px minmax(0,1fr) auto;gap:4px 24px;align-items:start;padding:16px 0;border-top:1px solid var(--rule)}
+.inbox .due{display:grid;font-size:15px;line-height:22px;color:var(--margin)}
+.inbox .due b{font-weight:600;color:var(--ink)}
+.inbox .late .due b,.clients td.late{color:var(--unknown);font-weight:600}
+.inbox .t{font-weight:600}
+.inbox .sys,.inbox .b{font-size:15px;line-height:22px;color:var(--margin)}
+.clients th[scope=row]{text-transform:none;letter-spacing:0;font-size:17px;line-height:24px;color:var(--ink);white-space:normal;overflow-wrap:anywhere;border-bottom-width:1px;text-align:left;font-weight:600;padding:12px 12px 12px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+.clients td{padding-top:12px;padding-bottom:12px}
+.csv{margin-top:24px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.csv .why{margin-top:0}
+.plain-top{gap:24px}
+.plain-top .sp{flex:1}
+.l-links{display:flex;gap:24px}
+.pricing{max-width:calc(760px + 64px);padding:56px 32px 96px}
+.pricing h2{font-size:21px;line-height:28px;font-weight:600;margin:48px 0 16px}
+.plan{border-top:2px solid var(--ink)}
+.plan div{display:grid;grid-template-columns:220px minmax(0,1fr);gap:4px 24px;padding:16px 0;border-bottom:1px solid var(--rule)}
+.plan dt{font-weight:600}
+.plan dd{color:var(--margin)}
+.pilot{display:grid;gap:16px;max-width:520px}
+.pilot label{display:grid;gap:4px;font-weight:600;font-size:15px}
+.pilot input:not([type=checkbox]),.pilot textarea{min-height:44px;padding:8px 12px;border:1px solid var(--margin);border-radius:2px;background:#fff;font-size:16px;width:100%;font-weight:400}
+.pilot .check{grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;font-weight:400;min-height:44px}
+.pilot .check input{width:24px;height:24px;margin:2px 0 0;accent-color:var(--seal)}
+.done{border:1px solid var(--seal);border-left-width:4px;padding:12px 16px;max-width:62ch}
+.l-foot-in{margin-top:48px;font-size:15px;line-height:22px;color:var(--margin);max-width:62ch}
+dialog select{width:100%;background-color:#fff}
+
 /* ---------- 1024 to 1279: tighter three columns ---------- */
 @media (max-width:1279px){
   .workspace{grid-template-columns:minmax(0,1fr) 340px}
@@ -309,7 +368,7 @@ dialog .hint b{color:var(--unknown)}
   .h-head{padding:0 16px 16px 24px}
   .month{padding-left:24px}
   .entry{padding:14px 16px 14px 20px;grid-template-columns:32px minmax(0,1fr)}
-  .who-l{max-width:150px}
+  .bar.compact{gap:12px}
   .landing{grid-template-columns:minmax(0,1fr) 380px}
   .l-paper{padding:32px 40px 48px}.l-more{padding:48px 40px}.l-foot{padding:24px 40px 40px}
   .l-date{font-size:64px;line-height:68px}
@@ -318,11 +377,15 @@ dialog .hint b{color:var(--unknown)}
 /* ---------- below 1024: index becomes a sheet ---------- */
 @media (max-width:1023px){
   .workspace{grid-template-columns:minmax(0,1fr)}
-  .open-index{display:inline-flex}
-  .who-l{max-width:none}
   .index{display:none;position:fixed;inset:0;z-index:10;grid-column:auto;grid-row:auto;padding:16px 24px 48px}
   .index.open{display:block;animation:rise .18s ease-out}
   .close-index{display:inline-flex}
+  .clients,.clients tbody,.clients tr,.clients td,.clients th[scope=row]{display:block}
+  .clients thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .clients tr{padding:12px 0;border-bottom:1px solid var(--rule)}
+  .clients td{border:0;padding:2px 0}
+  .clients th[scope=row]{border:0;padding:0 0 4px}
+  .clients td[data-l]::before{content:attr(data-l) ": ";color:var(--margin)}
   .landing{grid-template-columns:minmax(0,1fr)}
   .l-trail h2{margin-top:0}
   .l-more{grid-template-columns:minmax(0,1fr)}
@@ -331,15 +394,29 @@ dialog .hint b{color:var(--unknown)}
 /* ---------- phone: one pane at a time, switch at the thumb ---------- */
 @media (max-width:767px){
   body{font-size:16px}
-  .bar{padding:4px 16px 8px;gap:4px 8px;min-height:56px;flex-wrap:wrap}
+  .bar{padding:4px 16px;gap:12px;min-height:52px}
   .wordmark{font-size:19px}
-  .open-index{padding:8px 12px;order:2}
-  .bar .sp{order:1}
-  .who{order:3;flex:1 1 100%;gap:12px}
-  .who-l{text-align:left;flex:none}
-  .who-n{display:none}
-  .seg{flex:1}
-  .seg button{flex:1;padding:6px 4px}
+  .bar.compact .wordmark,.bar.compact .nav,.bar.compact .sp{display:none}
+  .bar.compact .me{flex:1;text-align:left}
+  .menu-nav{display:grid}
+  .sheet{display:flex;flex-direction:column}
+  .sheet>*{order:10}
+  .sheet>.eyebrow{order:1}.sheet>h1{order:2}.sheet>.asof{order:3}.sheet>.status{order:4}.sheet>.dec{order:5}
+  .asof{padding:10px 0}
+  .asof .when{font-size:17px;line-height:24px}
+  .asof .after{display:none}
+  .status{margin-top:10px}
+  .record .dec h2{margin:20px 0 8px}
+  .decision .k{font-size:21px;line-height:28px}
+  .page-body,.pricing{padding:24px 16px 64px}
+  .page-body h1,.pricing h1{font-size:28px;line-height:32px;font-weight:400}
+  .filters .hcount{margin-left:0;flex-basis:100%}
+  .filters .field{flex:1 1 100%}
+  .filters select{flex:1}
+  .inbox li{grid-template-columns:minmax(0,1fr)}
+  .inbox .due{grid-template-columns:auto auto;justify-content:start;gap:12px}
+  .plan div{grid-template-columns:minmax(0,1fr)}
+  .l-links{gap:16px}
   .panes{grid-template-columns:minmax(0,1fr);padding-bottom:64px}
   .panes[data-view=record] .history,.panes[data-view=timeline] .record{display:none}
   .history{border-right:0;padding-top:16px}

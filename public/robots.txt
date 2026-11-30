@@ -1,5 +1,8 @@
 User-agent: *
 Allow: /$
+Allow: /pricing$
 Disallow: /api/
 Disallow: /workspace
+Disallow: /inbox
+Disallow: /clients
 Disallow: /packet/

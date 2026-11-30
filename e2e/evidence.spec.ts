@@ -16,11 +16,15 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]] as cons
     await expect(page.getByRole("heading", { level: 1, name: "Meeting assistant (Notewell Scribe)" })).toBeVisible();
     await shot("workspace");
     if (w < 768) { await page.getByRole("button", { name: "Timeline" }).click(); await shot("workspace-timeline"); await page.getByRole("button", { name: "Record", exact: true }).click(); }
-    if (w < 1024) { await page.getByRole("button", { name: /^Index/ }).click(); await expect(page.getByRole("dialog", { name: "Policy index" })).toBeVisible(); await shot("workspace-index"); await page.getByRole("button", { name: "Close" }).click(); }
+    const menu = page.locator("details.menu > summary");
+    if (w < 1280) { await menu.click(); await shot("workspace-menu"); await page.keyboard.press("Escape"); }
+    if (w < 1024) { await menu.click(); await page.getByRole("button", { name: /^Policy index/ }).click(); await expect(page.getByRole("dialog", { name: "Policy index" })).toBeVisible(); await shot("workspace-index"); await page.getByRole("button", { name: "Close" }).click(); }
 
     // The Claude step: register the sample meeting assistant as its owner and stop at the proposal.
+    if (w < 1280) await menu.click();
     await page.getByRole("button", { name: "Owner", exact: true }).click();
     await expect(page.getByRole("button", { name: "Owner", exact: true })).toHaveAttribute("aria-pressed", "true");
+    if (w < 1280) await page.keyboard.press("Escape");
     if (w < 768) await page.getByRole("button", { name: "Timeline" }).click();
     await page.getByRole("button", { name: "Register a system" }).click();
     await expect(page.getByRole("dialog", { name: /Register a system/ })).toBeVisible();
@@ -29,6 +33,9 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]] as cons
     await expect(page.getByText("Recorded example, not a live analysis", { exact: true })).toBeVisible();
     await page.locator(".proposal").scrollIntoViewIfNeeded();
     await shot("proposal");
+    for (const to of ["inbox", "clients", "pricing"]) { await page.goto(`/${to}`); await expect(page.getByRole("heading", { level: 1 })).toBeVisible(); await shot(to); }
+    await page.goBack(); await page.goBack(); await page.goBack();
+    await expect(page.locator(".proposal .rec-label")).toBeVisible();
     if (w === 1440 || w === 390) {
       await page.getByRole("button", { name: "Accept the proposal into the record" }).click();
       await expect(page.locator(".findings")).toContainText("RET-02");
@@ -41,3 +48,36 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]] as cons
     }
   });
 }
+
+// Operational states, each reached through the real code path with the network held, cut or filtered.
+test("screenshots of a loading state, an error with retry and an empty state", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/workspace");
+  await page.getByRole("button", { name: "Start the sample" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Meeting assistant (Notewell Scribe)" })).toBeVisible();
+
+  let release = () => {};
+  await page.route("**/api/workspace", async (r) => { await new Promise<void>((ok) => { release = ok; }); await r.continue(); });
+  await page.goto("/workspace");
+  await expect(page.getByText("Loading the review history")).toBeVisible();
+  await page.screenshot({ path: "evidence/state-loading-1440x900.png" });
+  release();
+  await expect(page.locator(".hlist .entry").first()).toBeVisible();
+  await page.unroute("**/api/workspace");
+
+  await page.route("**/api/workspace", (r) => r.abort());
+  await page.goto("/inbox");
+  await expect(page.getByRole("alert")).toContainText("This did not load");
+  await expect(page.getByRole("alert")).toContainText("The server could not be reached");
+  await page.screenshot({ path: "evidence/state-error-retry-1440x900.png" });
+  await page.unroute("**/api/workspace");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator("ol.inbox > li").first()).toBeVisible();
+
+  await page.getByLabel("Kind").selectOption({ label: "Incident follow-ups" });
+  await expect(page.locator(".empty")).toContainText("Nothing is due here.");
+  await page.screenshot({ path: "evidence/state-empty-1440x900.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: "evidence/state-empty-390x844.png" });
+});
