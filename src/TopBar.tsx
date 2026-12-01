@@ -49,7 +49,7 @@ export function TopBar({ members, ownerId, inert, extra }: { members: Member[]; 
       {compact ? <>
         <p className="me"><span className="me-n">{me.display_name}</span><span className="me-r">{role}</span></p>
         <details className="menu" ref={menu}>
-          <summary>{demo ? "Sample" : "Menu"}</summary>
+          <summary>Menu</summary>
           <div className="menu-body">
             {demo && <><p className="label" id="menu-who">Acting as {me.display_name}</p>{seg}</>}
             {extra?.(close)}
