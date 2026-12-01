@@ -7,7 +7,7 @@ const sheet = (page: Page) => page.locator(".record .sheet");
 const index = (page: Page) => page.locator("aside.index");
 const field = (page: Page, label: string) => sheet(page).locator(":scope > dl.fields > div").filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
 const seg = (page: Page, name: string) => page.getByRole("group", { name: /Acting as/ }).getByRole("button", { name, exact: true });
-// Below 1280 the role switch and the policy index sit behind the "Sample" menu.
+// Below 1280 the role switch and the policy index sit behind the "Menu" button.
 const compact = (page: Page) => page.viewportSize()!.width < 1280;
 const menu = (page: Page) => page.locator("details.menu > summary");
 const actAs = async (page: Page, name: string) => {
