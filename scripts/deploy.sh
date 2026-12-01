@@ -46,6 +46,7 @@ if npx wrangler secret list --format json 2>/dev/null | grep -q '"SESSION_SECRET
 else
   # Generated here and piped straight to wrangler: it is never echoed, logged or written to disk.
   openssl rand -hex 32 | npx wrangler secret put SESSION_SECRET >/dev/null
+  sleep 30 # a new secret is a new version: let it reach every edge before the route checks
   echo "SESSION_SECRET was generated and set."
 fi
 
