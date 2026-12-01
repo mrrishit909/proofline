@@ -682,7 +682,7 @@ test("settings: a reviewer changes the workspace time zone; other roles read the
   await tz.selectOption("Asia/Kolkata");
   await expect(page.locator("#tz-now")).toContainText("In Asia/Kolkata it is now");
   await save.click();
-  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toContainText("New entries are dated in Asia/Kolkata");
+  await expect(page.getByRole("status").filter({ hasText: "Saved." }).first()).toContainText("New entries are dated in Asia/Kolkata");
   expect((await (await page.request.get("/api/session")).json()).time_zone).toBe("Asia/Kolkata");
   await page.reload();
   await expect(tz).toHaveValue("Asia/Kolkata");
