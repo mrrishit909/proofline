@@ -1,6 +1,6 @@
 # Proofline: case study (draft)
 
-Live URL: pending deploy. Live-run cost: pending live run. Repository: https://github.com/mrrishit909/proofline
+Live URL: https://proofline.mrrishit909.workers.dev. Live-run cost: pending live run. Repository: https://github.com/mrrishit909/proofline
 
 ## The buyer decision
 

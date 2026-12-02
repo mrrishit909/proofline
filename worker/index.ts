@@ -7,6 +7,7 @@ import { z } from "zod";
 import { csv, d1, newId, readSession, sha256Hex, signSession, type Session } from "./lib";
 import { type Ctx, Fail, RECORDED_LABEL, SAMPLE_REGISTRATION, type Sql, acceptProposal, approve, closeFinding, createExport, createProposalJob, dismissProposal, fileIncident, fileRetention, getJob,
   loadWorkspace, putPolicyInEffect, refuseException, registerSystem, reopen, requestException, runJob, seedDemo, setTimeZone, wipeWorkspace } from "./domain";
+import { EvalBody, runEval } from "./eval";
 import { type Member, clientReport, fmtDate, localParts } from "./rules";
 import { PARTNER, TIME_ZONE } from "./sample";
 
@@ -113,10 +114,27 @@ app.post("/api/pilot-interest", async (c) => {
 /* ---------- operator only: the product-wide spend ledger ---------- */
 
 // Not part of any workspace and never linked from the app. Disabled (404) unless ADMIN_TOKEN is set as a secret.
-app.get("/api/admin/ledger", async (c) => {
+async function notOperator(c: C): Promise<Response | null> {
   if (!c.env.ADMIN_TOKEN) return fail(c, 404, "not_found", "No such endpoint.");
   // Compare digests so the comparison does not depend on where the strings differ.
   if (await sha256Hex(c.req.header("X-Admin-Token") ?? "") !== await sha256Hex(c.env.ADMIN_TOKEN)) return fail(c, 401, "bad_token", "A valid X-Admin-Token header is required.");
+  return null;
+}
+
+// Runs one labeled evaluation case through the metered Claude step and the review code. Writes no workspace data.
+// Model-side failures answer 200 with ok: false; a refused paid call answers 402 with the reason as its code.
+app.post("/api/admin/eval", async (c) => {
+  const no = await notOperator(c);
+  if (no) return no;
+  const b = await body(c, EvalBody);
+  if (!b.ok) return b.res;
+  const r = await runEval(c.env, d1(c.env.DB), b.data, now());
+  return c.json(r.body, r.status);
+});
+
+app.get("/api/admin/ledger", async (c) => {
+  const no = await notOperator(c);
+  if (no) return no;
   const db = d1(c.env.DB);
   return c.json({
     budget: await db.first("SELECT cap_nano, settled_nano, reserved_nano, kill FROM budget WHERE id = 1"),

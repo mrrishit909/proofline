@@ -94,3 +94,12 @@ Both screens read `GET /api/workspace` (which also returns `incidents`, `excepti
 ## Operator
 
 `GET /api/admin/ledger` with header `X-Admin-Token` equal to the `ADMIN_TOKEN` secret returns the product-wide budget row, ledger totals by status and the 50 most recent runs. Without the secret configured it is `404`. No workspace route returns budget figures.
+
+`POST /api/admin/eval`, same token rule (404 without the secret, 401 on a wrong token), never linked from the app. It runs one labeled evaluation case through the live Claude step and writes no workspace data.
+
+- Body: `{ run_id, model, input, context? }`. `input` is an evaluation case's `input` object verbatim: `{ systemName, policyVersion, clauses[{ clause_id, title, text }], evidenceTitle, evidenceBody }`. `context` is optional and is the case's own `context` object: `statementDate` dates the evidence document (otherwise it is undated), `policyEffectiveDate`, `today`, and `staleCheck { clause, asOf, maxAgeMonths }`, which gives that clause its age limit and sets the day dates are judged against. Without `context` the day is today in UTC. Body limit 16 KB.
+- The request to the model is built by `proposalRequest()` and the answer is reviewed by `reviewProposal()`, the same two functions the live job uses. The ledger row has purpose `eval` and the given `run_id`.
+- `200 { ok: true, output, raw, reviewed, model, prompt_version, cost_nano, latency_ms }`. `raw` is the model's parsed output. `reviewed` is the product's reviewed proposal. `output` is `reviewed` in the shape the evaluation scorer reads, with the five assessments mapped to its four words: satisfied to supported, gap and missing_evidence to gap, stale_evidence to insufficient, contradiction to contradiction.
+- `200 { ok: false, reason, cost_nano }` for a refusal, a truncated answer or a malformed one.
+- `402 { error: { code } }` when the paid call is refused: `no_key`, `unknown_model`, `stale_prices`, `prompt_too_large`, `duplicate_run`, `cap_reached`, `kill_switch`, `ledger_unavailable`. A repeated `run_id`, the kill switch and a cap that cannot fit the output allowance are refused before any SDK call.
+- `502 { error: { code: "provider_error" } }` when the provider call fails; the reservation is held as unknown.

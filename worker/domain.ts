@@ -4,7 +4,7 @@ import { z } from "zod";
 import recorded from "../fixtures/recorded-proposal.json";
 import { type d1, newId, sha256Hex } from "./lib";
 import { PaidCallRefused, meteredClaude } from "./meter";
-import { type EvidenceDoc, PROMPT_VERSION, PROPOSED_FIELDS, PROPOSE_SYSTEM, Proposal, type Reviewed, acceptancePlan, proposeUser, reviewProposal, withinBudget } from "./propose";
+import { type EvidenceDoc, PROMPT_VERSION, PROPOSED_FIELDS, Proposal, type Reviewed, acceptancePlan, proposalRequest, reviewProposal, withinBudget } from "./propose";
 import { type Action, type Change, type Clause, type Decision, type Entry, type EvidenceVersion, type ExceptionRefusal, type ExceptionRequest, FIELDS, type FieldKey, INCIDENT_CLAUSE, type Incident, type Member, type PolicyVersion,
   RE_EVALUATION, type System, added, affectedByPolicy, approvalBlock, cannot, decisionsAt, effectiveDateProblem, effectiveVersion, evidenceFlags, fmtDate, isDate, isTimeZone, localParts, namesToRedact,
   nextEvidenceVersion, pendingRequest, redactDeep, reviewDue, reworded, stateAt, statusAfterClose, statusAfterFiling } from "./rules";
@@ -255,8 +255,8 @@ export async function runJob(db: Sql, env: { ANTHROPIC_API_KEY?: string; CLAUDE_
       let timer: ReturnType<typeof setTimeout> | undefined;
       // A timeout fails the job here. The ledger keeps the reservation until the call settles or a person reconciles it.
       const r = await Promise.race([
-        meteredClaude(env, db, { runId, purpose: "propose", model, promptVersion: PROMPT_VERSION, system: PROPOSE_SYSTEM, schema: Proposal, maxTokens: 4000,
-          user: proposeUser({ systemName: sys.name, today, timeZone: tz, policyVersion: pv.version, policyEffectiveDate: pv.effective_date, clauses, documents: included, omitted }) }),
+        meteredClaude(env, db, { runId, purpose: "propose", model,
+          ...proposalRequest({ systemName: sys.name, today, timeZone: tz, policyVersion: pv.version, policyEffectiveDate: pv.effective_date, clauses, documents: included, omitted }) }),
         new Promise<never>((_, no) => { timer = setTimeout(() => no(new JobFailure("timeout")), LIVE_TIMEOUT_MS); }),
       ]).finally(() => clearTimeout(timer));
       if (!r.ok) throw new JobFailure(r.reason);
