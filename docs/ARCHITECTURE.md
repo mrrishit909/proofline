@@ -13,10 +13,10 @@ One Cloudflare Worker (`worker/index.ts`, Hono) serves the built React frontend 
 
 The Claude step proposes; code and people decide.
 
-| Model (`worker/propose.ts`, prompt `propose-v2`) | Code (`worker/rules.ts`, `worker/propose.ts`, `worker/spans.ts`) | People |
+| Model (`worker/propose.ts`, prompt `propose-v3`) | Code (`worker/rules.ts`, `worker/propose.ts`, `worker/spans.ts`) | People |
 |---|---|---|
 | Proposes five inventory fields, each known, inferred or unknown | Forces unknown when there is no value; discards inferred vendor and retention; downgrades "known" without a verified excerpt; keeps retention unknown unless the evidence is dated | The owner accepts or dismisses the proposal |
-| Assesses every clause as satisfied, gap, missing evidence, stale evidence or contradiction, with an excerpt, what is missing and a review question | Rejects clause IDs that are not in the policy version in effect; verifies each excerpt against the stored documents; fills in clauses the model skipped as missing evidence; decides staleness by date and overrides the model's label; refuses "satisfied" for an undated document where a clause sets an age limit | A reviewer approves, grants or refuses an exception, closes a finding |
+| Assesses every clause as satisfied, gap, missing evidence, stale evidence or contradiction, with an excerpt, what is missing and a review question | Rejects clause IDs that are not in the policy version in effect; verifies each excerpt against the stored documents; fills in clauses the model skipped as missing evidence; confirms or imposes staleness by date and never clears a stale answer the model gave; refuses "satisfied" for an undated document where a clause sets an age limit | A reviewer approves, grants or refuses an exception, closes a finding |
 | Reports text addressed to an AI | Has no field for a decision in its schema | |
 | | Due dates, permissions, effective policy version, staleness, supersession, re-evaluation, redaction | |
 

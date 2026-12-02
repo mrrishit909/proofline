@@ -30,6 +30,10 @@ Stated plainly. This is a fixture-mode build that has never been deployed and ha
 
 - A proposal reads whole documents newest first up to 24,000 characters. Anything beyond that is named as left out, not summarized.
 - On acceptance, clauses assessed as missing evidence do not each open a finding (a new record would open a dozen). They show as not evidenced in the policy index. Only gaps, contradictions, stale evidence, and missing evidence for a clause tied to an unknown field open one.
+- A date requirement written only in a clause's words (for example "dated after this version took effect") is not checked by code. The model may flag it as stale evidence; the finding is then shown as the model's reading, opened for a person, and never counted as satisfied. Only an age limit stored with the clause is checked by the date rule.
+- A retention period quoted from a document that prints its own date still needs the date typed in when the document is filed, if the policy's retention clause asks for a dated statement. Code does not read dates out of document text.
+- A clause the evidence is silent on is listed as missing evidence in the proposal but opens a finding only when the policy maps it to an unknown field.
+- If the model marks a vendor "inferred" while also calling the supplier clause satisfied, the vendor is discarded and, where the policy maps that clause to the vendor field, the clause is shown as missing evidence. The value the document states has to be entered by a person.
 - Redaction is literal: member names who are not reviewers, and any line with an email address or phone number. A person named in free text who is not a member, on a line without contact details, is not caught.
 - Changing the workspace time zone affects new entries only; there is no warning that earlier days were recorded under another zone.
 - The proposal job's own rows (job, proposal) are not written in one transaction. Every write of history is.

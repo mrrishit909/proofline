@@ -13,7 +13,8 @@ export type Change = [string | null, Basis];           // a null value is always
 export type Member = { id: string; display_name: string; role: Role; org_id: string | null; title: string | null };
 export type System = { id: string; record_no: string; org_id: string; name: string; owner_id: string; version: number };
 export type PolicyVersion = { version: number; status: "draft" | "in_effect"; effective_date: string | null; put_in_effect_by: string | null };
-export type Clause = { policy_version: number; clause_id: string; position: number; title: string; text: string; max_age_months: number | null };
+// field: the inventory field this clause is answered by, if any. requires_dated: the clause asks for a dated statement. Both are policy data.
+export type Clause = { policy_version: number; clause_id: string; position: number; title: string; text: string; max_age_months: number | null; field: FieldKey | null; requires_dated: number };
 export type EvidenceVersion = { id: string; system_id: string; evidence_key: string; version: number; title: string; body: string; statement_date: string | null;
   source: string | null; filed_by: string; supersedes_id: string | null };
 export type Decision = { id: string; system_id: string; entry_seq: number; kind: "Approved" | "Approved with exception"; decided_by: string; owner_name: string; scope: string;

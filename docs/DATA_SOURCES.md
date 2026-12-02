@@ -7,7 +7,7 @@ Nothing here comes from a real organization, person or product. No external data
 | File | What it is | Origin | License | Size |
 |---|---|---|---|---:|
 | `worker/sample.ts` | 4 client organizations, 7 people, 8 AI systems, a 20-clause policy in 4 versions, 32 history entries, 8 evidence texts | Written by hand for this project, ported from the design prototype. All names invented | Project | 25 KB |
-| `fixtures/recorded-proposal.json` | A vendor note and a model output in the `propose-v2` shape | Written by hand on 2026-11-29. No model produced it | Project | 5 KB |
+| `fixtures/recorded-proposal.json` | A vendor note and a model output in the `propose-v3` shape | Written by hand on 2026-11-29. No model produced it | Project | 5 KB |
 | `examples/review-policy-evidence/input.md`, `expected-output.md` | Input and expected shape for the Claude Code skill | Generated from the two files above; expected output written by hand | Project | 5 KB |
 | `examples/redacted-packet-PL-0027.json` | The packet the demo journey exports | Produced by `scripts/export-example.mjs` against a local server | Project | 14 KB |
 | `walkthrough/standalone.html` | The walkthrough as one file | Built by `scripts/build-walkthrough.mjs` from `src/walkthrough/` | Project | 15 KB |

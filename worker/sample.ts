@@ -44,18 +44,18 @@ const R: [id: string, no: string, org: number, name: string, owner: string][] = 
 const VER: Record<number, string> = { 1: "2026-01-12", 2: "2026-04-20", 3: "2026-09-01" };
 export const DRAFT_VERSION = 4;
 
-type C0 = { id: string; since: number; title: string; text: string; v4?: string; v4MaxAge?: number };
+type C0 = { id: string; since: number; title: string; text: string; v4?: string; v4MaxAge?: number; field?: FieldKey; dated?: 1 };
 const C: C0[] = [
   { id: "INV-01", since: 1, title: "Every AI system has an inventory entry", text: "Each AI tool in use for client or internal work is listed with its name, vendor and purpose before first use." },
-  { id: "INV-02", since: 1, title: "Purpose is stated in the business's own words", text: "The entry says what the tool is used for in plain terms a client would recognize, not the vendor's description." },
+  { id: "INV-02", field: "purpose", since: 1, title: "Purpose is stated in the business's own words", text: "The entry says what the tool is used for in plain terms a client would recognize, not the vendor's description." },
   { id: "OWN-01", since: 1, title: "A named person owns each system", text: "One named individual at the client organization is accountable for the tool." },
   { id: "OWN-02", since: 1, title: "The owner's contact is current", text: "A working contact for the owner is on file and checked at each review." },
-  { id: "DAT-01", since: 1, title: "Data categories are listed", text: "The entry lists the kinds of data the tool receives, including any personal data." },
+  { id: "DAT-01", field: "data", since: 1, title: "Data categories are listed", text: "The entry lists the kinds of data the tool receives, including any personal data." },
   { id: "DAT-02", since: 1, title: "No special category data without a written exception", text: "Health, legal or financial records about identifiable people are not entered unless a dated exception is on file." },
   { id: "VEN-01", since: 1, title: "Vendor terms are on file", text: "The vendor's current terms or data processing agreement is filed with its date." },
-  { id: "VEN-02", since: 1, title: "Vendor is named with its legal entity", text: "The record names the company that provides the tool, not only the product." },
+  { id: "VEN-02", field: "vendor", since: 1, title: "Vendor is named with its legal entity", text: "The record names the company that provides the tool, not only the product." },
   { id: "RET-01", since: 1, title: "Storage location is stated", text: "The record says where the tool keeps data, by country or region." },
-  { id: "RET-02", since: 1, title: "Retention period is stated", text: "A dated statement says how long the tool keeps the data it receives.",
+  { id: "RET-02", field: "retention", dated: 1, since: 1, title: "Retention period is stated", text: "A dated statement says how long the tool keeps the data it receives.",
     v4: "A dated statement says how long the tool keeps the data it receives. Recordings or transcripts that contain client personal data are kept no longer than 90 days." },
   { id: "HUM-01", since: 1, title: "A person checks output before it reaches a client", text: "Nothing the tool produces is sent to a client or the public without a named person reading it first." },
   { id: "REV-01", since: 1, title: "Reviewed at least every 12 months", text: "Each system has a review due date no more than 12 months after its last decision." },
@@ -165,7 +165,7 @@ export type FindingRow = { id: string; system_id: string; clause_id: string; ope
 export function sampleRows() {
   const policy_versions: PolicyVersion[] = [1, 2, 3, DRAFT_VERSION].map((v) => ({ version: v, status: VER[v] ? "in_effect" : "draft", effective_date: VER[v] ?? null, put_in_effect_by: VER[v] ? "m-imogen" : null }));
   const clauses: Clause[] = policy_versions.flatMap((pv) => C.filter((c) => c.since <= pv.version).map((c, i) => ({ policy_version: pv.version, clause_id: c.id, position: i,
-    title: c.title, text: pv.version >= 4 && c.v4 ? c.v4 : c.text, max_age_months: pv.version >= 4 ? c.v4MaxAge ?? null : null })));
+    title: c.title, text: pv.version >= 4 && c.v4 ? c.v4 : c.text, max_age_months: pv.version >= 4 ? c.v4MaxAge ?? null : null, field: c.field ?? null, requires_dated: c.dated ?? 0 })));
   const systems: (System & { created_at: string })[] = R.map(([id, no, org, name, owner]) => ({ id: `sys-${id.toLowerCase()}`, record_no: no, org_id: ORGS[org]!.id, name,
     owner_id: BY_NAME.get(owner)!.id, version: 1, created_at: E.find((e) => e.r === id)!.d }));
   const entries: Entry[] = [], decisions: Decision[] = [], evidence: (EvidenceVersion & { filed_at: string })[] = [], findings: FindingRow[] = [];

@@ -141,7 +141,7 @@ describe("registering a system and the Claude step (recorded)", () => {
     const w = world(), r = await registered(w);
     expect(r.job.status).toBe(202);
     expect(r.job.json.job).toMatchObject({ status: "reviewable", mode: "recorded", kind: "propose" });
-    expect(JSON.parse(r.job.json.job.result)).toMatchObject({ run_id: `recorded:${key("job")}`, model: "recorded-fixture", prompt_version: "propose-v2", policy_version: 3, documents_read: 1, documents_omitted: 0,
+    expect(JSON.parse(r.job.json.job.result)).toMatchObject({ run_id: `recorded:${key("job")}`, model: "recorded-fixture", prompt_version: "propose-v3", policy_version: 3, documents_read: 1, documents_omitted: 0,
       findings: 18, satisfied: 4, gap: 1, missing_evidence: 13, stale_evidence: 0, contradiction: 0, rejected: 1, unverified: 1, unknown_fields: ["retention"] });
     const v = await w.ws(r.owner);
     expect(v.entries).toHaveLength(33);

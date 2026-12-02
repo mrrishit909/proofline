@@ -587,6 +587,7 @@ function ProposalView({ p, me, sys, busy, say, accept, dismiss }: { p: ProposalR
       <span className="mono">{f.clause_id}</span>
       <span>
         <b>{f.clause_title}</b>: <span className={f.assessment === "satisfied" ? undefined : "x-gap"}>{ASSESSMENT_WORDS[f.assessment]}</span>
+        {f.stale_by && <span className="f-more"><span className="label">{f.stale_by === "date_rule" ? "Confirmed by the date rule" : "The model's reading, not checked by a date rule"}</span></span>}
         {f.excerpt && <span className="f-more"><q>{f.excerpt}</q> <Excerpt status={f.excerpt_status} /></span>}
         {f.note && <span className="f-more p-note">{f.note}</span>}
         {f.missing && <span className="f-more"><span className="label">Missing</span> {f.missing}</span>}
