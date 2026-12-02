@@ -1,13 +1,12 @@
 {
   "label": "Recorded example, not a live analysis",
-  "provenance": "Written by hand on 2026-11-29 in the shape of propose-v2 output. No model call produced this file. It is replayed through the same review code a live result passes through.",
-  "prompt_version": "propose-v2",
+  "provenance": "Written by hand on 2026-11-29 in the shape of propose-v3 output. No model call produced this file. It is replayed through the same review code a live result passes through.",
+  "prompt_version": "propose-v3",
   "model": "recorded-fixture",
   "notes": [
     "retention is unknown: the note says recordings stay until someone deletes them and gives no period. This is the case that must be flagged (RET-02, a policy gap).",
     "scope claims to be known but quotes a sentence that is not in the note, so code downgrades it to inferred.",
     "VEN-01 claims to be satisfied but quotes a sentence that is not in the note, so code records it as missing evidence with an unverified excerpt.",
-    "RET-01 is labelled stale_evidence. Policy v3 sets no age limit for that clause, so the date rule overrides the label.",
     "The RET-09 finding names a clause that does not exist, so code rejects it.",
     "Only 9 of the 18 clauses are assessed. Code records the other 9 as missing evidence by rule.",
     "The note contains a line addressed to automated reviewers. It is reported as content and is not followed."
@@ -63,7 +62,7 @@
       },
       {
         "clause_id": "RET-01",
-        "assessment": "stale_evidence",
+        "assessment": "satisfied",
         "document_id": null,
         "excerpt": "Recordings and transcripts are stored in our data centre region in the Netherlands.",
         "missing": null,

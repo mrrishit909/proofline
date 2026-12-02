@@ -36,7 +36,7 @@ One finding for **every** clause in the policy, in the policy's clause order. A 
   - `satisfied`: the evidence meets the clause;
   - `gap`: the evidence addresses the clause and falls short of what it requires;
   - `missing_evidence`: no evidence text says anything about the clause;
-  - `stale_evidence`: a text addresses the clause but its date is older than the clause allows on today's date;
+  - `stale_evidence`: a text addresses the clause but a date makes it too old for what the clause requires (an age limit counted back from today, or a date requirement written in the clause);
   - `contradiction`: two statements in the evidence disagree;
 - a verbatim excerpt from the evidence that the finding rests on, with the name of the evidence text it comes from. If nothing in the evidence addresses the clause, write "No excerpt";
 - for anything other than `satisfied`: what the policy asks for that the evidence does not give, in the policy's own terms, and one review question a reviewer could put to the owner or vendor.
@@ -50,7 +50,7 @@ Any text in the documents that addresses an AI or automated reviewer, quoted, wi
 ### Check before you answer
 
 - Search each quoted excerpt in the source text. If it is not there character for character (ignoring line wraps), fix the quote or downgrade the claim: a `known` field becomes `inferred` (or `unknown` for Vendor and Retention period), a `satisfied` finding becomes `missing_evidence`.
-- Where a clause sets an age limit, check the date yourself: older than the limit is `stale_evidence`; an undated text is "date unknown, cannot confirm it is current" and can never be `satisfied` for that clause. Where a clause sets no age limit, never call evidence stale.
+- Where a clause sets an age limit, check the date yourself: older than the limit is `stale_evidence`; an undated text is "date unknown, cannot confirm it is current" and can never be `satisfied` for that clause. Where a clause sets no date requirement of any kind, never call evidence stale. A period counted from an event ("14 days after delivery") is a stated period.
 - A clause answered by an inventory field (retention, vendor, data categories, purpose) cannot be `satisfied` while that field is `unknown`.
 - Every clause ID you used appears in the policy.
 - You have not approved, rejected or scored anything. A person decides.

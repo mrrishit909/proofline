@@ -1,4 +1,4 @@
-// copied from bidpilot@2ff7bc9
+// copied from bidpilot@88d2a07
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -74,9 +74,11 @@ describe("span verification", () => {
     expect(verifySpan(page, "holding a current CISSP certification")).toEqual({ ok: false, reason: "not_found" });
   });
 
-  it("rejects quotes that are too short or match twice", () => {
+  it("rejects quotes that are too short, and accepts a repeated quote at its first occurrence", () => {
     expect(verifySpan(page, "the")).toEqual({ ok: false, reason: "empty" });
-    expect(verifySpan("shall comply. Vendor shall comply.", "shall comply")).toEqual({ ok: false, reason: "ambiguous" });
+    // A repeated sentence is on the page either way: verified, first occurrence returned, occurrences counted.
+    expect(verifySpan("shall comply. Vendor shall comply.", "shall comply")).toEqual({ ok: true, start: 0, end: 12, count: 2, quote: "shall comply" });
+    expect(verifySpan("Vendor shall comply.", "shall comply")).toMatchObject({ ok: true, start: 7, count: 1 });
   });
 });
 

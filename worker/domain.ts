@@ -55,7 +55,7 @@ export async function seedDemo(db: Sql, ws: string): Promise<Record<string, numb
     members: await load("members", ["id", "display_name", "role", "org_id", "title", "contact"], s.members),
     systems: await load("systems", ["id", "record_no", "org_id", "name", "owner_id", "created_at"], s.systems),
     policy_versions: await load("policy_versions", ["version", "status", "effective_date", "put_in_effect_by"], s.policy_versions),
-    policy_clauses: await load("policy_clauses", ["policy_version", "clause_id", "position", "title", "text", "max_age_months"], s.clauses),
+    policy_clauses: await load("policy_clauses", ["policy_version", "clause_id", "position", "title", "text", "max_age_months", "field", "requires_dated"], s.clauses),
     evidence_versions: await load("evidence_versions", ["id", "system_id", "evidence_key", "version", "title", "body", "statement_date", "source", "filed_by", "filed_at", "supersedes_id"], s.evidence),
     entries: await load("entries", ENTRY_COLS, s.entries.map((e) => entryRow(e, e.entry_date))),
     decisions: await load("decisions", DECISION_COLS, s.decisions),
@@ -88,7 +88,7 @@ export async function loadWorkspace(db: Sql, ws: string) {
     members: await db.all<Member>("SELECT id, display_name, role, org_id, title FROM members WHERE workspace_id = ? ORDER BY rowid", ws),
     systems: await db.all<System>("SELECT id, record_no, org_id, name, owner_id, version FROM systems WHERE workspace_id = ? ORDER BY record_no", ws),
     policy_versions: await db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ? ORDER BY version", ws),
-    clauses: await db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? ORDER BY policy_version, position", ws),
+    clauses: await db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months, field, requires_dated FROM policy_clauses WHERE workspace_id = ? ORDER BY policy_version, position", ws),
     entries,
     decisions: await db.all<Decision>(`SELECT ${DECISION_COLS.join(", ")} FROM decisions WHERE workspace_id = ? ORDER BY entry_seq`, ws),
     evidence: await db.all<EvidenceVersion>("SELECT id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, supersedes_id FROM evidence_versions WHERE workspace_id = ? ORDER BY filed_at, rowid", ws),
@@ -158,7 +158,7 @@ async function policyNow(x: Ctx) {
   const versions = await x.db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ? ORDER BY version", x.ws);
   const pv = effectiveVersion(versions, today(x));
   if (!pv) throw new Fail(422, "no_policy", "No policy version is in effect in this workspace.");
-  const clauses = await x.db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", x.ws, pv.version);
+  const clauses = await x.db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months, field, requires_dated FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", x.ws, pv.version);
   return { versions, pv, clauses, has: (id: string) => clauses.some((c) => c.clause_id === id), title: (id: string) => clauses.find((c) => c.clause_id === id)?.title ?? "" };
 }
 // Two statements, not one with "? IS NULL OR": the per-record form then uses the entries_system index instead of walking the workspace.
@@ -244,7 +244,7 @@ export async function runJob(db: Sql, env: { ANTHROPIC_API_KEY?: string; CLAUDE_
     const today = localParts(now(), tz).date;
     const pv = effectiveVersion(versions, today);
     if (!pv) throw new JobFailure("no_policy");
-    const clauses = await db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", ws, pv.version);
+    const clauses = await db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months, field, requires_dated FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", ws, pv.version);
 
     let out: Proposal, runId: string, model: string;
     if (job.mode === "recorded") {
@@ -489,7 +489,7 @@ export async function putPolicyInEffect(x: Ctx, version: number) {
   if (current && version !== current.version + 1) throw new Fail(422, "out_of_order", `Policy v${current.version + 1} must take effect before v${version}.`);
   const bad = effectiveDateProblem(versions, day, day);
   if (bad) throw new Fail(422, "bad_date", bad);
-  const clausesOf = (v: number) => x.db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", x.ws, v);
+  const clausesOf = (v: number) => x.db.all<Clause>("SELECT policy_version, clause_id, position, title, text, max_age_months, field, requires_dated FROM policy_clauses WHERE workspace_id = ? AND policy_version = ? ORDER BY position", x.ws, v);
   const prev = current ? await clausesOf(current.version) : [], next = await clausesOf(version);
   const entries = await entriesOf(x), systems = await x.db.all<System>("SELECT id, record_no, org_id, name, owner_id, version FROM systems WHERE workspace_id = ? ORDER BY record_no", x.ws);
   const affected = affectedByPolicy(prev, next, systems.map((s) => ({ system_id: s.id, state: stateAt(entries, Infinity, s.id)! })).filter((r) => r.state));

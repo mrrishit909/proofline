@@ -16,7 +16,8 @@ export const EvalBody = z.object({
   input: z.object({
     systemName: z.string().min(1).max(300),
     policyVersion: z.number().int().min(1),
-    clauses: z.array(z.object({ clause_id: z.string().min(1).max(32), title: z.string().max(300), text: z.string().max(2000), max_age_months: z.number().int().min(1).nullable().optional() })).min(1).max(60),
+    clauses: z.array(z.object({ clause_id: z.string().min(1).max(32), title: z.string().max(300), text: z.string().max(2000), max_age_months: z.number().int().min(1).nullable().optional(),
+      field: z.enum(["vendor", "purpose", "data", "scope", "retention"]).nullable().optional(), requires_dated: z.boolean().optional() })).min(1).max(60),
     evidenceTitle: z.string().max(300),
     evidenceBody: z.string().min(1).max(12_000),
   }),
@@ -25,6 +26,8 @@ export const EvalBody = z.object({
     policyEffectiveDate: DateOnly.nullable().optional(),
     today: DateOnly.optional(),                             // the day dates are judged against; default: today in UTC
     staleCheck: z.object({ clause: z.string(), asOf: DateOnly, maxAgeMonths: z.number().int().min(1) }).passthrough().optional(),
+    // Several evidence documents, newest first, each with its own date. When present they replace evidenceTitle and evidenceBody.
+    documents: z.array(z.object({ title: z.string().max(300), body: z.string().min(1).max(12_000), statementDate: DateOnly.nullable().optional() })).min(1).max(8).optional(),
   }).passthrough().optional(),
 });
 export type EvalBody = z.infer<typeof EvalBody>;
@@ -47,9 +50,11 @@ export async function runEval(env: { ANTHROPIC_API_KEY?: string }, db: Db, b: Ev
   const refused = (code: string): Answer => ({ status: 402, body: { error: { code } } });
   const check = b.context?.staleCheck;
   const today = check?.asOf ?? b.context?.today ?? localParts(now, "UTC").date;
-  const clauses = b.input.clauses.map((c) => ({ clause_id: c.clause_id, title: c.title, text: c.text, max_age_months: check?.clause === c.clause_id ? check.maxAgeMonths : c.max_age_months ?? null }));
-  const doc: EvidenceDoc = { id: "ev-1", title: b.input.evidenceTitle, body: b.input.evidenceBody, statement_date: b.context?.statementDate ?? null };
-  const { included, omitted } = withinBudget([doc]);
+  const clauses = b.input.clauses.map((c) => ({ clause_id: c.clause_id, title: c.title, text: c.text, max_age_months: check?.clause === c.clause_id ? check.maxAgeMonths : c.max_age_months ?? null,
+    field: c.field ?? null, requires_dated: c.requires_dated ? 1 : 0 }));
+  const docs: EvidenceDoc[] = b.context?.documents?.map((d, i) => ({ id: `ev-${i + 1}`, title: d.title, body: d.body, statement_date: d.statementDate ?? null }))
+    ?? [{ id: "ev-1", title: b.input.evidenceTitle, body: b.input.evidenceBody, statement_date: b.context?.statementDate ?? null }];
+  const { included, omitted } = withinBudget(docs);
   const request = proposalRequest({ systemName: b.input.systemName, today, timeZone: "UTC", policyVersion: b.input.policyVersion, policyEffectiveDate: b.context?.policyEffectiveDate ?? null, clauses, documents: included, omitted });
 
   // Refusals that can be known without the provider are decided before any SDK call, including the free token count.
@@ -72,7 +77,8 @@ export async function runEval(env: { ANTHROPIC_API_KEY?: string }, db: Db, b: Ev
     return { status: 502, body: { error: { code: "provider_error" } } };
   }
   const latency_ms = Date.now() - started;
-  if (!r.ok) return { status: 200, body: { ok: false, reason: r.reason, cost_nano: r.costNano } };
+  // detail names schema paths and rule codes only, never model text.
+  if (!r.ok) return { status: 200, body: { ok: false, reason: r.reason, ...(r.detail ? { detail: r.detail } : {}), cost_nano: r.costNano } };
   const raw = Proposal.safeParse(r.data);
   if (!raw.success) return { status: 200, body: { ok: false, reason: "malformed", cost_nano: r.costNano } };
   // The same review a live job applies: excerpt checks, clause ID checks, unknown-field rules, date rules.

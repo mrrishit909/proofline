@@ -70,7 +70,7 @@ test("demo script: an agency registers a meeting assistant, the gap is surfaced,
   // The same clause list tells a policy gap from missing evidence, in words. All 18 clauses are assessed.
   await expect(prop.locator(".findings li")).toHaveCount(18);
   await expect(prop.locator(".findings li").filter({ hasText: "DAT-01" })).toContainText("Satisfied by the evidence");
-  await expect(prop.locator(".findings li").filter({ hasText: "RET-01" })).toContainText("Your policy sets no age limit for this clause, so the date rule does not.");
+  await expect(prop.locator(".findings li").filter({ hasText: "RET-01" })).toContainText("Satisfied by the evidence");
   await prop.locator(".p-silent summary").click();
   const ven01 = prop.locator(".findings li").filter({ hasText: "VEN-01" });
   await expect(ven01).toContainText("Missing evidence: nothing on file addresses this");

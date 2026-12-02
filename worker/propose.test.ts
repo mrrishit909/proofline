@@ -1,7 +1,7 @@
 // The review code between model output and the record. The recorded fixture and hand-built outputs go through the same function.
 import { describe, expect, it } from "vitest";
 import recorded from "../fixtures/recorded-proposal.json";
-import { type EvidenceDoc, PROPOSE_SYSTEM, Proposal, acceptancePlan, esc, proposeUser, reviewProposal, withinBudget } from "./propose";
+import { type EvidenceDoc, type RuleClause, PROPOSE_SYSTEM, Proposal, acceptancePlan, esc, proposeUser, reviewProposal, withinBudget } from "./propose";
 import { ASSESSMENT_WORDS } from "./rules";
 import { sampleRows } from "./sample";
 
@@ -86,24 +86,117 @@ describe("staleness is a date rule; the model's label is advice", () => {
     const f = of(review(claim("satisfied"), [NOTE, LIST("2025-06-30")], v4), "VEN-03");
     expect(f).toMatchObject({ assessment: "stale_evidence", opens: true, evidence_id: "ev-list", note: "By date rule: the document is dated 30 June 2025, more than 12 months before 29 November 2026." });
   });
-  it("a document inside the limit is satisfied even when the model says stale", () => {
+  it("a stale answer is never turned into satisfied: inside the limit it stands as the model's reading", () => {
     const f = of(review(claim("stale_evidence"), [NOTE, LIST("2026-06-30")], v4), "VEN-03");
-    expect(f).toMatchObject({ assessment: "satisfied", opens: false, note: expect.stringMatching(/By its date it is not; the date rule decides/) });
+    expect(f).toMatchObject({ assessment: "stale_evidence", stale_by: "model", opens: true, note: expect.stringMatching(/inside this clause's 12-month limit, so the date rule does not confirm it/) });
+    expect(acceptancePlan(review(claim("stale_evidence"), [NOTE, LIST("2026-06-30")], v4)).evidenced).not.toContain("VEN-03");
+  });
+  it("the date rule confirms a stale answer and imposes one the model missed, and says which it was", () => {
+    expect(of(review(claim("stale_evidence"), [NOTE, LIST("2025-06-30")], v4), "VEN-03")).toMatchObject({ assessment: "stale_evidence", stale_by: "date_rule", note: null });
+    expect(of(review(claim("satisfied"), [NOTE, LIST("2025-06-30")], v4), "VEN-03")).toMatchObject({ assessment: "stale_evidence", stale_by: "date_rule" });
+    expect(of(review(claim("satisfied"), [NOTE, LIST("2026-06-30")], v4), "VEN-03")).toMatchObject({ assessment: "satisfied", stale_by: null });
   });
   it("the same instant a day apart flips the rule, not the model", () => {
     expect(of(review(claim("satisfied"), [LIST("2025-11-29")], v4, "2026-11-29"), "VEN-03").assessment).toBe("satisfied");
     expect(of(review(claim("satisfied"), [LIST("2025-11-29")], v4, "2026-11-30"), "VEN-03").assessment).toBe("stale_evidence");
   });
   it("undated evidence can never satisfy a clause that requires currency", () => {
-    for (const a of ["satisfied", "stale_evidence"] as const) {
-      const f = of(review(claim(a), [NOTE, LIST(null)], v4), "VEN-03");
-      expect(f).toMatchObject({ assessment: "missing_evidence", note: "The document has no date: date unknown, cannot confirm it is current. It cannot satisfy this clause." });
-      expect(acceptancePlan(review(claim(a), [NOTE, LIST(null)], v4)).evidenced).not.toContain("VEN-03");
+    const sat = of(review(claim("satisfied"), [NOTE, LIST(null)], v4), "VEN-03");
+    expect(sat).toMatchObject({ assessment: "missing_evidence", note: "The document has no date: date unknown, cannot confirm it is current. It cannot satisfy this clause." });
+    const stale = of(review(claim("stale_evidence"), [NOTE, LIST(null)], v4), "VEN-03");
+    expect(stale).toMatchObject({ assessment: "stale_evidence", stale_by: "model", note: expect.stringMatching(/date unknown, cannot confirm it is current/) });
+    for (const a of ["satisfied", "stale_evidence"] as const) expect(acceptancePlan(review(claim(a), [NOTE, LIST(null)], v4)).evidenced).not.toContain("VEN-03");
+  });
+  it("where the date requirement is only in the clause's words, no rule applies and the model's stale answer stands", () => {
+    // Policy v3 gives VEN-03 no age limit in data. The model reads the wording and the dates and says stale.
+    const f = of(review(claim("stale_evidence"), [NOTE, LIST("2020-01-01")], v3), "VEN-03");
+    expect(f).toMatchObject({ assessment: "stale_evidence", stale_by: "model", opens: true, excerpt_status: "verified", note: expect.stringMatching(/No date rule in code applies to this clause, so this is the model's reading/) });
+    const plan = acceptancePlan(review(claim("stale_evidence"), [NOTE, LIST("2020-01-01")], v3));
+    expect(plan.evidenced).not.toContain("VEN-03");
+    expect(plan.opens.map((x) => x.clause_id)).toContain("VEN-03");
+    // Even with a quote that cannot be found, a doubt is not upgraded: it stays flagged.
+    const o = base(); o.findings = [finding("VEN-03", "stale_evidence", "The list was last updated in 2019.")];
+    expect(of(review(o, [NOTE], v3), "VEN-03")).toMatchObject({ assessment: "stale_evidence", excerpt_status: "not_found", opens: true });
+    // No path in review produces "satisfied" from anything but the model's own "satisfied".
+    for (const a of ["gap", "missing_evidence", "stale_evidence", "contradiction"] as const) {
+      const x = base(); x.findings = [finding("VEN-03", a, "Subprocessors: Nordkabel Rechenzentrum GmbH, Frankfurt.", "ev-list")];
+      for (const docs of [[LIST("2026-06-30")], [LIST(null)], [LIST("2019-01-01")]]) for (const cl of [v3, v4]) expect(of(review(x, docs, cl), "VEN-03").assessment).not.toBe("satisfied");
     }
   });
-  it("under v3 the clause sets no age limit, so a 'stale' label is overridden (the recorded example does this for RET-01)", () => {
-    expect(of(review(claim("stale_evidence"), [NOTE, LIST("2020-01-01")], v3), "VEN-03")).toMatchObject({ assessment: "satisfied", note: expect.stringMatching(/sets no age limit/) });
-    expect(of(review(base()), "RET-01")).toMatchObject({ assessment: "satisfied", note: expect.stringMatching(/sets no age limit/) });
+});
+
+describe("quotes that contain characters the prompt escapes", () => {
+  const AMP: EvidenceDoc = { id: "ev-amp", title: "Terms", statement_date: "2026-11-20",
+    body: 'Provided by Harrow & Finch Data Services <EMEA> Ltd.\nFiles are kept "for 30 days" & then erased; backups < 7 days.' };
+  it("the model is shown entities, and a quote copied in either form verifies against the stored text", () => {
+    const shown = proposeUser({ systemName: "x", today: TODAY, timeZone: "UTC", policyVersion: 3, policyEffectiveDate: "2026-09-01", clauses: v3, documents: [AMP], omitted: [] });
+    expect(shown).toContain("Harrow &amp; Finch Data Services &lt;EMEA&gt; Ltd.");
+    expect(shown).toContain("Files are kept &quot;for 30 days&quot; &amp; then erased; backups &lt; 7 days.");
+    for (const copy of ['Files are kept "for 30 days" & then erased; backups < 7 days.', "Files are kept &quot;for 30 days&quot; &amp; then erased; backups &lt; 7 days."]) {
+      const o = base();
+      o.fields.vendor = { value: "Harrow & Finch Data Services <EMEA> Ltd", basis: "known", excerpt: copy.startsWith("Files are kept &quot;") ? "Provided by Harrow &amp; Finch Data Services &lt;EMEA&gt; Ltd." : "Provided by Harrow & Finch Data Services <EMEA> Ltd." };
+      o.fields.retention = { value: "30 days", basis: "known", excerpt: copy };
+      o.findings = [finding("RET-02", "satisfied", copy, "ev-amp")];
+      o.embedded_instructions = [];
+      const r = review(o, [AMP]);
+      expect(r.fields.vendor).toMatchObject({ basis: "known", excerpt_status: "verified", excerpt: "Provided by Harrow & Finch Data Services <EMEA> Ltd." });
+      expect(r.fields.retention).toMatchObject({ value: "30 days", basis: "known", excerpt_status: "verified" });
+      const f = of(r, "RET-02");
+      expect(f).toMatchObject({ assessment: "satisfied", excerpt_status: "verified", evidence_id: "ev-amp", excerpt: 'Files are kept "for 30 days" & then erased; backups < 7 days.' });   // stored and shown unescaped
+      expect(AMP.body.slice(f.span![0], f.span![1])).toBe('Files are kept "for 30 days" & then erased; backups < 7 days.');
+    }
+  });
+  it("turning entities back does not make an invented quote pass", () => {
+    const o = base(); o.findings = [finding("RET-02", "satisfied", "Files are kept &quot;for 90 days&quot; &amp; then erased.", "ev-amp")];
+    expect(of(review(o, [AMP]), "RET-02")).toMatchObject({ assessment: "missing_evidence", excerpt_status: "not_found" });
+  });
+});
+
+describe("which clause answers which field is policy data, not a clause ID in code", () => {
+  // A customer's policy with its own IDs. "DAT-01" here means something else than in the sample.
+  const own: RuleClause[] = [
+    { clause_id: "S-1", title: "Supplier is named", max_age_months: null, field: "vendor" as const },
+    { clause_id: "K-4", title: "Keeping period", max_age_months: null, field: "retention" as const, requires_dated: 0 },
+    { clause_id: "DAT-01", title: "Personal data found in documents is listed", max_age_months: null },
+    { clause_id: "RET-02", title: "Backups are tested", max_age_months: null },
+  ];
+  const DOC: EvidenceDoc = { id: "ev-1", title: "Factsheet", body: "Supplied by Lexmere Ltd, Bristol.\nUploaded files are erased 30 days after the engagement ends.\nBackups are restored in a test every quarter.", statement_date: null };
+  const run = (mut: (o: Proposal) => void, clauses: RuleClause[] = own, doc = DOC) => {
+    const o = base(); o.embedded_instructions = [];
+    o.fields.vendor = { value: "Lexmere Ltd", basis: "known", excerpt: "Supplied by Lexmere Ltd, Bristol." };
+    o.fields.retention = { value: "30 days after the engagement ends", basis: "known", excerpt: "Uploaded files are erased 30 days after the engagement ends." };
+    o.fields.data = { value: null, basis: "unknown", excerpt: null };
+    o.findings = [finding("S-1", "satisfied", "Supplied by Lexmere Ltd, Bristol."), finding("K-4", "satisfied", "Uploaded files are erased 30 days after the engagement ends."),
+      finding("DAT-01", "satisfied", "Backups are restored in a test every quarter."), finding("RET-02", "satisfied", "Backups are restored in a test every quarter.")];
+    mut(o);
+    return reviewProposal(o, { policyVersion: 7, clauses, documents: [doc], today: TODAY });
+  };
+  it("the rule follows the policy's own mapping, whatever the clauses are called", () => {
+    const r = run((o) => { o.fields.vendor = { value: "Lexmere Ltd", basis: "inferred", excerpt: null }; });
+    expect(r.fields.vendor).toMatchObject({ value: null, basis: "unknown" });
+    expect(of(r, "S-1")).toMatchObject({ assessment: "missing_evidence", opens: true, by_rule: true, note: "The vendor is unknown, so this clause cannot be satisfied." });
+    // The record no longer says "supplier named: satisfied" beside "vendor: unknown".
+    expect(acceptancePlan(r).evidenced).not.toContain("S-1");
+  });
+  it("a clause that merely reuses a sample ID is left alone", () => {
+    const r = run(() => {});
+    expect(r.fields.data.basis).toBe("unknown");
+    expect(of(r, "DAT-01")).toMatchObject({ assessment: "satisfied", opens: false, by_rule: false });     // data is unknown, but this DAT-01 is not about that field
+    const unknownRetention = run((o) => { o.fields.retention = { value: null, basis: "unknown", excerpt: null }; });
+    expect(of(unknownRetention, "RET-02")).toMatchObject({ assessment: "satisfied" });                     // this RET-02 is about backups
+    expect(of(unknownRetention, "K-4")).toMatchObject({ assessment: "missing_evidence", opens: true });     // the clause the policy maps to retention
+  });
+  it("a stated period needs a dated document only when the policy's retention clause asks for a dated statement", () => {
+    expect(run(() => {}).fields.retention).toMatchObject({ value: "30 days after the engagement ends", basis: "known" });   // undated, and this policy does not ask for a date
+    const strict = own.map((c) => (c.clause_id === "K-4" ? { ...c, requires_dated: 1 } : c));
+    expect(run(() => {}, strict).fields.retention).toMatchObject({ value: null, basis: "unknown", note: expect.stringMatching(/carries no date/) });
+    expect(run(() => {}, strict, { ...DOC, statement_date: "2026-11-01" }).fields.retention).toMatchObject({ basis: "known" });
+  });
+  it("with no mapping in the policy the rule does nothing, and the sample policy carries its mapping as data", () => {
+    const bare = own.map(({ clause_id, title, max_age_months }) => ({ clause_id, title, max_age_months }));
+    const r = run((o) => { o.fields.vendor = { value: null, basis: "unknown", excerpt: null }; }, bare);
+    expect(of(r, "S-1").assessment).toBe("satisfied");
+    expect(v3.filter((c) => c.field).map((c) => [c.clause_id, c.field, c.requires_dated])).toEqual([["INV-02", "purpose", 0], ["DAT-01", "data", 0], ["VEN-02", "vendor", 0], ["RET-02", "retention", 1]]);
   });
 });
 
@@ -183,9 +276,20 @@ describe("what the model is sent", () => {
   });
   it("the prompt defines scope, asks for every clause, and names missing evidence for silence", () => {
     expect(PROPOSE_SYSTEM).toMatch(/"scope" means where and for what the business allows the tool to be used/);
-    expect(PROPOSE_SYSTEM).toMatch(/assess every clause of the policy/);
+    expect(PROPOSE_SYSTEM).toMatch(/Assess every clause of the policy/);
     expect(PROPOSE_SYSTEM).toMatch(/A clause the evidence is silent on is "missing_evidence"/);
     expect(PROPOSE_SYSTEM).not.toMatch(/clause the evidence speaks to/);
+  });
+  it("the prompt says where today's date is, when evidence is stale, and that a period counted from an event is a period", () => {
+    expect(PROPOSE_SYSTEM).toMatch(/today's date in <today>/);
+    expect(PROPOSE_SYSTEM).toMatch(/more than that many months before the date in <today>/);
+    expect(PROPOSE_SYSTEM).toMatch(/Evidence is not stale merely because it is not recent, and never when the clause sets no date requirement/);
+    expect(PROPOSE_SYSTEM).toMatch(/whether it is counted from a fixed day or from an event/);
+    expect(PROPOSE_SYSTEM).toMatch(/a document whose "dated" attribute is a date, or which prints its own date, is a dated statement/);
+    expect(PROPOSE_SYSTEM).toMatch(/"vendor" and "retention" are never "inferred"/);
+    const u = proposeUser({ systemName: "x", today: TODAY, timeZone: "UTC", policyVersion: 4, policyEffectiveDate: "2026-11-29", clauses: v4, documents: [NOTE], omitted: [] });
+    expect(u).toContain('<clause id="RET-02" title="Retention period is stated" answers_field="retention" requires_dated_statement="true">');
+    expect(u).toMatch(/<clause id="VEN-03" title="Subprocessor list is on file" evidence_max_age_months="12">/);
   });
 });
 
