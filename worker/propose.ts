@@ -61,6 +61,13 @@ export function proposeUser(a: { systemName: string; today: string; timeZone: st
     + (a.omitted.length ? `\n<omitted count="${a.omitted.length}">Left out because the evidence was too long to send whole: ${esc(a.omitted.map((d) => d.title).join("; "))}. Do not assume what they say.</omitted>` : "");
 }
 
+// The one request the Claude step makes. The live job and the operator's evaluation route both build it here,
+// so neither can drift from the other in prompt, schema or output allowance.
+export const PROPOSE_MAX_TOKENS = 4000;
+export function proposalRequest(a: Parameters<typeof proposeUser>[0]) {
+  return { promptVersion: PROMPT_VERSION, system: PROPOSE_SYSTEM, user: proposeUser(a), schema: Proposal, maxTokens: PROPOSE_MAX_TOKENS };
+}
+
 /* ---------- code review of the model output ---------- */
 
 export type ProposedKey = keyof Proposal["fields"] & FieldKey;
