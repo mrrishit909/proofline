@@ -23,6 +23,49 @@ Run `scripts/deploy.sh` again. Every step is idempotent: the database is found, 
 
 Local runs read `.dev.vars`, which is git-ignored. No secret belongs in the repository, the shell environment of a Claude Code session, or `wrangler.jsonc`.
 
+## Pilot workspaces
+
+A pilot workspace is how an invited customer runs the live Claude step on their own policy and documents. It starts empty. The public sample stays recorded whatever is bound.
+
+**Create one.** Apply migrations first (0006 adds the sign-in rate limit), then:
+
+```
+node scripts/create-pilot.mjs "Workspace name" "Client organization" "Owner name" [--reviewer "Reviewer name"] [--time-zone Europe/London] --remote
+```
+
+It prints the workspace ID and one invite code per person, once. Only the SHA-256 hash of each code is stored; a lost code cannot be recovered, so create a new workspace or set a new hash by hand. Without `--remote` it writes to the local database.
+
+**Sign in.** The person opens `/login` and enters the workspace ID and their invite code. A session lasts 7 days. Five attempts per visitor and workspace are allowed in 15 minutes. "Sign out" is in the bar (in the Menu below 1280 px).
+
+**What a pilot can bring.** A policy of up to 40 clauses (Policy page: paste `ID | Title | Text` lines or type them; mark the clause a field answers and whether it asks for a dated statement), systems with a tool description of up to 8,000 characters, and evidence documents as pasted text of up to 12,000 characters each with an optional date. A proposal reads whole documents newest first up to 24,000 characters in all.
+
+**Live analysis.** It runs only when the owner presses "Run the live analysis", with the model in `CLAUDE_MODEL`. When it cannot run, the record says why: no key bound, kill switch, cap reached, price table too old, model not in the price table, or (after the free token count) the prompt too large. To stop all paid calls at once: `npx wrangler d1 execute proofline --remote --command "UPDATE budget SET kill = 1"`.
+
+**Delete a pilot workspace and its data.** There is no button. For workspace ID `W`, run each of these with `npx wrangler d1 execute proofline --remote --command "..."`, in this order:
+
+```
+DELETE FROM audit_events WHERE workspace_id = 'W';
+DELETE FROM exception_refusals WHERE workspace_id = 'W';
+DELETE FROM exception_requests WHERE workspace_id = 'W';
+DELETE FROM incidents WHERE workspace_id = 'W';
+DELETE FROM exports WHERE workspace_id = 'W';
+DELETE FROM proposals WHERE workspace_id = 'W';
+DELETE FROM jobs WHERE workspace_id = 'W';
+DELETE FROM findings WHERE workspace_id = 'W';
+DELETE FROM decisions WHERE workspace_id = 'W';
+DELETE FROM entries WHERE workspace_id = 'W';
+DELETE FROM evidence_versions WHERE workspace_id = 'W';
+DELETE FROM policy_clauses WHERE workspace_id = 'W';
+DELETE FROM policy_versions WHERE workspace_id = 'W';
+DELETE FROM systems WHERE workspace_id = 'W';
+DELETE FROM members WHERE workspace_id = 'W';
+DELETE FROM organizations WHERE workspace_id = 'W';
+DELETE FROM workspaces WHERE id = 'W';
+DELETE FROM rate_limits WHERE key LIKE 'login:%:W';
+```
+
+This is the `WS_TABLES` list in `worker/domain.ts`. Ledger rows for that workspace's runs (run IDs starting `W:`) hold token counts and costs, no document text, and are kept for the spend record. Evidence text sent to the provider is subject to the provider's own retention; tell the customer so before they paste anything.
+
 ## Rollback
 
 - **Code.** `npx wrangler deployments list`, then `npx wrangler rollback <version-id>`. The previous Worker version serves again at once. Rolling code back across migrations 0001 to 0004 is safe: they only add tables and columns, which older code ignores.

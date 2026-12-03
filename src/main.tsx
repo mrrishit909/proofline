@@ -10,6 +10,7 @@ import { Inbox } from "./Inbox";
 import { Clients } from "./Clients";
 import { Pricing } from "./Pricing";
 import { Settings } from "./Settings";
+import { Login, Policy } from "./Pilot";
 import { Walkthrough } from "./Walkthrough";
 
 /* ---------- routing ---------- */
@@ -27,7 +28,7 @@ export function Link({ to, children, ...rest }: { to: string; children: ReactNod
 export const Wordmark = ({ label }: { label: string }) => <Link className="wordmark" to="/" aria-label={label}>Proof<i>line</i></Link>;
 
 const TITLES: Record<string, string> = { "/": "Proofline: review records for client AI tools", "/pricing": "Pricing hypothesis and pilot · Proofline", "/workspace": "As-of desk · Proofline",
-  "/inbox": "Review inbox · Proofline", "/clients": "Clients report · Proofline", "/settings": "Workspace settings · Proofline", "/walkthrough": "Walkthrough: a record as it stood · Proofline" };
+  "/inbox": "Review inbox · Proofline", "/clients": "Clients report · Proofline", "/settings": "Workspace settings · Proofline", "/login": "Sign in to a pilot workspace · Proofline", "/policy": "Policy · Proofline", "/walkthrough": "Walkthrough: a record as it stood · Proofline" };
 
 /* ---------- session and announcements ---------- */
 type Ctx = { session: SessionInfo | null; loading: boolean; error: ApiError | null; reload: () => Promise<void>; start: () => Promise<boolean>; say: (msg: string) => void };
@@ -66,6 +67,8 @@ function App() {
         : path === "/walkthrough" ? <Walkthrough />
         : path === "/clients" ? <Gate><Clients /></Gate>
         : path === "/settings" ? <Gate><Settings /></Gate>
+        : path === "/login" ? <Login />
+        : path === "/policy" ? <Gate><Policy /></Gate>
         : isPacket ? <Gate><Packet id={path.slice(8)} /></Gate>
         : <NotFound />}
       <p className="vh" role="status" aria-live="polite">{live}</p>
@@ -92,6 +95,7 @@ function Gate({ children }: { children: ReactNode }) {
         {busy ? "Starting the sample" : "Start the sample"}
       </button>
       <p className="err" role="alert">{msg}</p>
+      <p className="l-foot-in">Invited to a pilot? <Link to="/login">Sign in to your pilot workspace</Link>.</p>
     </Plain>
   );
 }

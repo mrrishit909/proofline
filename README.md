@@ -47,7 +47,8 @@ Open http://localhost:8790 and press "See this record as it stood on any date". 
 | Pricing | A stated hypothesis, not on sale. The pilot form stores requests privately in D1; nothing reads them back. |
 | Workspace settings | Real. A reviewer sets the time zone that dates new entries. |
 | Walkthrough | `/walkthrough` and `walkthrough/standalone.html`: one record read as it stood, with synthetic data, no sign-in and no API call. |
-| Policy editing, pilot sign-in, file upload | Not built. |
+| Pilot workspaces | Real. `scripts/create-pilot.mjs` creates an empty workspace with an invite code; the owner signs in at `/login`, enters a policy, registers a system, pastes dated evidence and runs the live proposal. Tested with a mocked SDK. See `docs/DEPLOYMENT.md`. |
+| File upload | Not built. Evidence is pasted text. |
 | Deployment | Not done. `scripts/deploy.sh` is written and has not been run. |
 | CI | `.github/workflows/ci.yml`: typecheck, unit tests, build, Chromium journey. Fixtures only, no secrets. Not yet run on GitHub: nothing has been pushed. |
 

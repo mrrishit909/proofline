@@ -1,4 +1,5 @@
 // Writes real screenshots of the built app into evidence/. Chromium only.
+import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
 
 test.skip(({ browserName }) => browserName !== "chromium", "screenshots are taken once");
@@ -99,5 +100,45 @@ test("screenshots at 320 px and at 200% zoom for the two main screens", async ({
     await expect(page.locator(".record .decision").first()).toBeVisible();
     await page.screenshot({ path: `evidence/workspace-${name}.png` });
     await ctx.close();
+  }
+});
+
+// The pilot path: sign-in, the policy editor, and a pilot record with the live control stating why it is off (no key is bound locally).
+test("screenshots of the pilot path", async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, "creates a pilot workspace in the local database");
+  const out = execFileSync("node", ["scripts/create-pilot.mjs", "Ashgrove pilot (screenshots)", "Ashgrove Solicitors", "Rosalind Achterberg"], { encoding: "utf8" });
+  const ws = out.match(/Workspace ID: (pilot_[0-9a-f]+)/)![1]!, code = out.match(/Invite code:\s+(\S+)/)![1]!;
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const [w, h] of [[1440, 900], [390, 844]] as const) {
+    const shot = (name: string) => page.screenshot({ path: `evidence/pilot-${name}-${w}x${h}.png` });
+    await page.setViewportSize({ width: w, height: h });
+    await page.context().clearCookies();
+    await page.goto("/login");
+    await page.evaluate(() => document.fonts.ready);
+    await shot("login");
+    await page.getByLabel("Workspace ID").fill(ws);
+    await page.getByLabel("Invite code").fill(code);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    if (w === 1440) {
+      await shot("empty");
+      await page.goto("/policy");
+      await page.locator(".paste summary").click();
+      await page.getByLabel("One clause per line, as: ID | Title | Text").fill("S-1 | Supplier is named | The record names the company that supplies the tool.\nK-4 | Keeping period | A dated statement says how long the tool keeps what it is given.");
+      await page.getByRole("button", { name: "Replace the clauses below with these" }).click();
+      await page.getByRole("group", { name: "Clause 2" }).getByLabel("Answered by the inventory field").selectOption("retention");
+      await page.getByRole("button", { name: "Save as draft" }).click();
+      await expect(page.getByRole("button", { name: "Put v1 into effect" })).toBeVisible();
+      await shot("policy");
+      await page.getByRole("button", { name: "Put v1 into effect" }).click();
+      await expect(page.locator(".lede")).toContainText("Policy v1 is in effect");
+      await page.goto("/workspace");
+      await page.getByRole("button", { name: "Register a system" }).click();
+      await page.getByLabel("System name").fill("Contract review (Lexmere)");
+      await page.getByLabel("Tool description or vendor note").fill("Lexmere Review is supplied by Lexmere Ltd, Bristol.\nUploaded contracts are erased 30 days after the engagement ends.");
+      await page.getByRole("button", { name: "Register and read the note" }).click();
+      await expect(page.locator("#live-state")).toBeVisible();
+    } else { await page.goto("/policy"); await expect(page.getByRole("heading", { level: 1 })).toHaveText("Policy"); await shot("policy"); await page.goto("/workspace"); await expect(page.locator("#live-state")).toBeVisible(); }
+    await shot("desk");
   }
 });

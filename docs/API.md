@@ -31,6 +31,17 @@ Same-origin JSON under `/api/*`, served by the Worker in `worker/index.ts`. Rule
 
 `analysis_mode` is `live` only for a `pilot` workspace on a server with `ANTHROPIC_API_KEY`. A demo workspace is always `recorded`.
 
+## Pilot sign-in and input
+
+| Method and path | Who | Body | Success |
+|---|---|---|---|
+| `POST /api/login` | anyone | `{ workspace_id, invite_code }` | `200 { workspace_id, member }`, sets a 7-day pilot session cookie. `401 bad_login` with one message for a wrong code, an unknown workspace and a sample workspace. `429 rate_limited` after 5 attempts per visitor and workspace in 15 minutes. Codes are compared as SHA-256 hashes, every row, with no early exit. |
+| `POST /api/logout` | anyone | none | `200 { ok: true }`, clears the cookie. |
+| `PUT /api/policy/draft` | pilot only: a reviewer, or the owner when the workspace has no reviewer | `{ clauses: [{ clause_id, title, text, field?, requires_dated?, max_age_months? }] }`, 1 to 40 clauses, text up to 1,000 characters, body limit 64 KB | `200 { version, clauses }`. Replaces the draft for the next version. `403 not_pilot` in the sample. `422 duplicate_clause`, `duplicate_field`. `policy.draft` |
+| `POST /api/systems/:id/documents` | the system's owner | `{ version, title, body, statement_date? }`, body 20 to 12,000 characters | `201 { seq, evidence_id }`. Files one evidence document as text. The same title again is a new version that supersedes the last. Claims no clause. `422 bad_date`. `evidence.document` |
+
+`GET /api/session` also returns `live { available, reason, message }` and `live_model`. A pilot workspace has `analysis_mode: "live"`; `live.reason` is `no_key`, `unknown_model`, `stale_prices`, `ledger_unavailable`, `kill_switch` or `cap_reached` when a paid call cannot be made, and `demo` in the sample. `POST /api/systems/:id/proposal` in a pilot workspace answers `422 live_unavailable` with that reason and message, and never falls back to the recorded example.
+
 ## Records
 
 | Method and path | Allowed | Body | Success and audit event |

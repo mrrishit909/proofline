@@ -243,6 +243,27 @@ select{min-height:44px;padding:6px 32px 6px 12px;border:1px solid var(--margin);
 .proposal .fields div{grid-template-columns:140px minmax(0,1fr)}
 .p-meta{font-size:15px;line-height:22px;color:var(--margin);margin-bottom:12px}
 .p-note{color:var(--unknown)}
+.live-label{display:inline-block;font-size:13px;line-height:16px;letter-spacing:.04em;font-weight:600;color:var(--seal);border:1px solid var(--seal);padding:4px 8px;margin:4px 0 12px}
+.live-state{font-size:15px;line-height:22px;color:var(--margin);margin:8px 0 12px;max-width:62ch}
+.live-state b{color:var(--ink);font-weight:600}
+.steps{list-style:decimal;padding-left:24px;margin-top:8px;display:grid;gap:8px;font-size:15px;line-height:22px}
+.sign-out{flex:none}
+.policy{border-top:2px solid var(--ink);margin-top:24px;padding-top:8px;display:grid;gap:16px}
+.policy h2{font-size:21px;line-height:28px;font-weight:600;margin-top:12px}
+.policy label{display:grid;gap:4px;font-weight:600;font-size:15px}
+.policy input:not([type=checkbox]),.policy textarea,.policy select{min-height:44px;padding:8px 12px;border:1px solid var(--margin);border-radius:2px;background-color:#fff;font-size:16px;width:100%;font-weight:400}
+.policy textarea{line-height:22px;resize:vertical}
+.paste summary{cursor:pointer;color:var(--seal);font-weight:600;text-decoration:underline;text-underline-offset:3px;min-height:44px;display:flex;align-items:center}
+.paste[open]{display:grid;gap:8px;justify-items:start}
+.paste textarea{font-family:var(--mono);font-size:14px}
+.clause-rows{display:grid;gap:16px}
+.clause-rows fieldset{border:1px solid var(--rule);margin:0;padding:12px 16px 16px;display:grid;grid-template-columns:160px minmax(0,1fr) minmax(0,1fr);gap:12px 16px;align-items:end}
+.clause-rows legend{font-size:13px;line-height:16px;letter-spacing:.06em;text-transform:uppercase;color:var(--margin);font-weight:600;padding:0 6px}
+.c-title{grid-column:2/-1}.c-text{grid-column:1/-1}.c-dated{grid-column:1/-1}
+.policy .check{grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center;font-weight:400;min-height:44px}
+.policy .check input{width:24px;height:24px;accent-color:var(--seal)}
+.c-rm{justify-self:start;grid-column:1/-1}
+.row-acts{display:flex;flex-wrap:wrap;gap:12px}
 .p-silent{margin-top:8px;border-bottom:1px solid var(--rule)}
 .p-silent summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--seal);font-weight:600;font-size:15px;text-decoration:underline;text-underline-offset:3px}
 .p-box{border:1px solid var(--unknown);border-left-width:4px;padding:12px 16px;margin-top:16px;font-size:15px;line-height:22px}
@@ -350,7 +371,7 @@ dialog .hint b{color:var(--unknown)}
 .plan div{display:grid;grid-template-columns:220px minmax(0,1fr);gap:4px 24px;padding:16px 0;border-bottom:1px solid var(--rule)}
 .plan dt{font-weight:600}
 .plan dd{color:var(--margin)}
-.pilot{display:grid;gap:16px;max-width:520px}
+.pilot{display:grid;gap:16px;max-width:520px;width:100%}
 .settings{gap:8px;border-top:2px solid var(--ink);padding-top:20px}
 .settings label{font-weight:600;font-size:15px}
 .settings select{width:100%}
@@ -427,6 +448,8 @@ dialog select{width:100%;background-color:#fff}
   .filters .field{flex:1 1 100%}
   .filters select{flex:1}
   .inbox li{grid-template-columns:minmax(0,1fr)}
+  .clause-rows fieldset{grid-template-columns:minmax(0,1fr)}
+  .c-title,.c-text,.c-dated,.c-rm{grid-column:auto}
   .inbox .due{grid-template-columns:auto auto;justify-content:start;gap:12px}
   .plan div{grid-template-columns:minmax(0,1fr)}
   .l-links{gap:16px}

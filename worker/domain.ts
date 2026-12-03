@@ -104,7 +104,7 @@ export async function loadWorkspace(db: Sql, ws: string) {
 
 /* ---------- mutation plumbing: every write of history goes through one atomic batch ---------- */
 
-function allow(x: Ctx, action: Action, ctx: { owner_id?: string; filed_by?: string[] } = {}) {
+function allow(x: Ctx, action: Action, ctx: { owner_id?: string; filed_by?: string[]; solo?: boolean } = {}) {
   const why = cannot(action, x.who, ctx);
   if (why) throw new Fail(403, "forbidden", why);
 }
@@ -340,6 +340,27 @@ export async function fileRetention(x: Ctx, systemId: string, a: { version: numb
   return { seq, evidence_id };
 }
 
+// Any other evidence document, pasted as text with the date printed on it (or none). It makes no claim about a clause:
+// which clauses it speaks to is for the proposal step and a person to say. The same title filed again is a new version.
+export const MAX_DOCUMENT_CHARS = 12_000;
+export async function fileDocument(x: Ctx, systemId: string, a: { version: number; title: string; body: string; statement_date: string | null }) {
+  const s = await systemOf(x, systemId, a.version);
+  allow(x, "file", { owner_id: s.owner_id });
+  if (a.statement_date && (!isDate(a.statement_date) || a.statement_date > today(x))) throw new Fail(422, "bad_date", "The date on the document must be a real date that is not in the future.");
+  const { pv } = await policyNow(x);
+  const key = `document:${a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "untitled"}`;
+  const existing = await x.db.all<EvidenceVersion>("SELECT id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, supersedes_id FROM evidence_versions WHERE workspace_id = ? AND system_id = ?", x.ws, s.id);
+  const next = nextEvidenceVersion(existing, s.id, key), evidence_id = newId("ev");
+  const seq = await new Tx(x).claim(s, a.version)
+    .run("INSERT INTO evidence_versions (workspace_id, id, system_id, evidence_key, version, title, body, statement_date, source, filed_by, filed_at, supersedes_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+      x.ws, evidence_id, s.id, key, next.version, a.title, a.body, a.statement_date, "document supplied by the owner", x.who.id, x.now, next.supersedes_id)
+    .entry({ system_id: s.id, title: `Evidence filed: ${a.title} (${a.statement_date ? `dated ${fmtDate(a.statement_date)}` : "undated"})${next.supersedes_id ? `, replacing version ${next.version - 1}` : ""}`,
+      origin: "human", policy_version: pv.version, evidence_id })
+    .audit("evidence.document", evidence_id, { system_id: s.id, supersedes: next.supersedes_id })
+    .commit(s);
+  return { seq, evidence_id };
+}
+
 /* ---------- incidents: anyone accountable can file one; only a reviewer closes the finding ---------- */
 
 export async function fileIncident(x: Ctx, systemId: string, a: { version: number; what: string; discovered_date: string; follow_up: string; follow_up_owner: string; due_date: string }) {
@@ -477,8 +498,31 @@ export async function reopen(x: Ctx, systemId: string, a: { version: number; rea
 
 /* ---------- policy: a new version takes effect today and triggers re-evaluation by rule ---------- */
 
+const isSolo = async (x: Ctx) => !(await x.db.first("SELECT 1 AS x FROM members WHERE workspace_id = ? AND role = 'reviewer' LIMIT 1", x.ws));
+
+// A customer's own policy, typed or pasted. Saved as the draft for the next version; putting it into effect is a separate act.
+export const MAX_CLAUSES = 40;
+export type DraftClause = { clause_id: string; title: string; text: string; field: FieldKey | null; requires_dated: boolean; max_age_months: number | null };
+export async function savePolicyDraft(x: Ctx, clauses: DraftClause[]) {
+  allow(x, "policy", { solo: await isSolo(x) });
+  const ids = clauses.map((c) => c.clause_id);
+  const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (twice) throw new Fail(422, "duplicate_clause", `Clause ID ${twice} is used twice. Each clause needs its own ID.`);
+  for (const f of ["vendor", "purpose", "data", "scope", "retention"] as const) if (clauses.filter((c) => c.field === f).length > 1) throw new Fail(422, "duplicate_field", `More than one clause is marked as answered by "${f}". Mark one.`);
+  const versions = await x.db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ? ORDER BY version", x.ws);
+  const version = Math.max(0, ...versions.filter((v) => v.status === "in_effect").map((v) => v.version)) + 1;
+  const tx = new Tx(x)
+    .run("DELETE FROM policy_clauses WHERE workspace_id = ?1 AND policy_version IN (SELECT version FROM policy_versions WHERE workspace_id = ?1 AND status = 'draft')", x.ws)
+    .run("DELETE FROM policy_versions WHERE workspace_id = ? AND status = 'draft'", x.ws)
+    .run("INSERT INTO policy_versions (workspace_id, version, status) VALUES (?, ?, 'draft')", x.ws, version);
+  clauses.forEach((c, i) => tx.run("INSERT INTO policy_clauses (workspace_id, policy_version, clause_id, position, title, text, max_age_months, field, requires_dated) VALUES (?,?,?,?,?,?,?,?,?)",
+    x.ws, version, c.clause_id, i, c.title, c.text, c.max_age_months, c.field, c.requires_dated ? 1 : 0));
+  await tx.audit("policy.draft", `v${version}`, { clauses: clauses.length }).commit();
+  return { version, clauses: clauses.length };
+}
+
 export async function putPolicyInEffect(x: Ctx, version: number) {
-  allow(x, "policy");
+  allow(x, "policy", { solo: await isSolo(x) });
   const day = today(x);
   const versions = await x.db.all<PolicyVersion>("SELECT version, status, effective_date, put_in_effect_by FROM policy_versions WHERE workspace_id = ? ORDER BY version", x.ws);
   const target = versions.find((v) => v.version === version);
@@ -512,6 +556,7 @@ export type Snapshot = NonNullable<Awaited<ReturnType<typeof buildSnapshot>>>;
 
 export async function buildSnapshot(x: Ctx, systemId: string, asOfSeq: number, sample: boolean) {
   const w = await loadWorkspace(x.db, x.ws);
+  const partner = (await x.db.first<{ name: string }>("SELECT name FROM workspaces WHERE id = ?", x.ws))?.name ?? PARTNER;
   const sys = w.systems.find((s) => s.id === systemId), at = w.entries.find((e) => e.seq === asOfSeq && e.system_id === systemId);
   if (!sys || !at) return null;
   const state = stateAt(w.entries, asOfSeq, systemId)!;
@@ -531,7 +576,7 @@ export async function buildSnapshot(x: Ctx, systemId: string, asOfSeq: number, s
     product: "Proofline", kind: "Redacted review packet", sample, note: sample ? `Sample data, all names fictional. AI-suggested entries are a ${RECORDED_LABEL.toLowerCase()}.` : null,
     created_at: x.now, time_zone: x.tz, created_local: localParts(x.now, x.tz), created_by: { name: x.who.display_name, role: x.who.role },
     redaction: { rules: ["Personal names of everyone who is not a reviewer are replaced with [name redacted].", "Any line that carries an email address or a phone number is replaced with [contact details redacted]."] },
-    partner: PARTNER, organization: w.organizations.find((o) => o.id === sys.org_id)?.name ?? "", system: { record_no: sys.record_no, name: sys.name },
+    partner, organization: w.organizations.find((o) => o.id === sys.org_id)?.name ?? "", system: { record_no: sys.record_no, name: sys.name },
     as_of: { seq: at.seq, date: at.entry_date, time: at.entry_time, title: at.title, policy_version: pv.version, policy_effective_date: pv.effective_date, is_latest: !w.entries.some((e) => e.system_id === systemId && e.seq > asOfSeq) },
     status: state.status,
     fields: FIELDS.map(([key, label]) => ({ key, label, value: state.fields[key][0], basis: state.fields[key][1] })),

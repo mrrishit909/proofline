@@ -5,7 +5,7 @@ import type { Member } from "../worker/rules";
 import { ApiError, api, useMedia } from "./api";
 import { Link, Wordmark, useApp, useUrl } from "./main";
 
-const NAV = [["/workspace", "Desk"], ["/inbox", "Inbox"], ["/clients", "Clients"], ["/settings", "Settings"]] as const;
+const BASE_NAV: (readonly [string, string])[] = [["/workspace", "Desk"], ["/inbox", "Inbox"], ["/clients", "Clients"], ["/settings", "Settings"]];
 
 export function TopBar({ members, ownerId, inert, extra }: { members: Member[]; ownerId?: string; inert?: boolean; extra?: (close: () => void) => ReactNode }) {
   const { session, say, reload } = useApp();
@@ -38,6 +38,10 @@ export function TopBar({ members, ownerId, inert, extra }: { members: Member[]; 
         .map(([label, m, on]) => <button key={label} type="button" aria-pressed={on} aria-disabled={busy} onClick={() => void actAs(m)}>{label}</button>)}
     </div>
   );
+  // A pilot workspace keeps its own policy and has a way out. The sample has neither.
+  const NAV = demo ? BASE_NAV : [...BASE_NAV.slice(0, 1), ["/policy", "Policy"] as const, ...BASE_NAV.slice(1)];
+  const signOut = async () => { try { await api("/api/logout", "POST"); } finally { location.assign("/"); } };
+  const out = !demo && <button className="btn quiet sign-out" type="button" onClick={() => void signOut()}>Sign out</button>;
   const nav = <nav className="nav" aria-label="Workspace">{NAV.map(([to, label]) => <Link key={to} to={to} aria-current={path === to ? "page" : undefined}>{label}</Link>)}</nav>;
   const role = `${me.role}${elsewhere ? " of another record" : ""}`;
 
@@ -53,12 +57,14 @@ export function TopBar({ members, ownerId, inert, extra }: { members: Member[]; 
           <div className="menu-body">
             {demo && <><p className="label" id="menu-who">Acting as {me.display_name}</p>{seg}</>}
             {extra?.(close)}
+            {out}
             <div className="menu-nav">{NAV.map(([to, label]) => <Link key={to} to={to} aria-current={path === to ? "page" : undefined}>{label}</Link>)}<Link to="/">Opening page</Link></div>
           </div>
         </details>
       </> : <div className="who">
         <p className="who-l"><span className="label">Acting as</span> <span className="who-n">{me.display_name}{elsewhere ? ", owner of another record" : ""}</span></p>
         {seg}
+        {out}
       </div>}
     </header>
   );

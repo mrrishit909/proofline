@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
@@ -759,4 +760,105 @@ test("the sticky month header in the history is opaque and sits above the rows s
   expect(probe).toEqual({ flush: 0, all: true, bg: "rgb(244, 240, 250)" });
   // The record column at this width is wide enough to read.
   expect((await page.locator("section.record").boundingBox())!.width).toBeGreaterThanOrEqual(440);
+});
+
+test("pilot: sign in with an invite code, enter a policy, register a system, add dated evidence, see exactly why live analysis is off, export, sign out", async ({ page }) => {
+  test.skip(!!process.env.E2E_BASE_URL, "creates a pilot workspace in the local database");
+  // The operator's script: an empty workspace, one owner, the code printed once.
+  const out = execFileSync("node", ["scripts/create-pilot.mjs", "Ashgrove pilot (test)", "Ashgrove Solicitors", "Rosalind Achterberg", "--time-zone", "Europe/London"], { encoding: "utf8" });
+  const ws = out.match(/Workspace ID: (pilot_[0-9a-f]+)/)![1]!, code = out.match(/Invite code:\s+(\S+)/)![1]!;
+  expect(out).toContain("It is empty: no sample data.");
+
+  // Sign in: a wrong code gets a generic answer, the right one opens the empty workspace. The code never reaches the address bar.
+  await page.goto("/workspace");
+  await page.getByRole("link", { name: "Sign in to your pilot workspace" }).click();
+  await expect(h1(page)).toHaveText("Sign in with your invite code");
+  const form = page.getByRole("form", { name: "Sign in" });
+  await form.getByLabel("Workspace ID").fill(ws);
+  await form.getByLabel("Invite code").fill("not-the-right-code");
+  await form.getByRole("button", { name: "Sign in" }).click();
+  await expect(form.getByRole("alert")).toHaveText("That workspace and invite code do not match.");
+  await form.getByLabel("Invite code").fill(code);
+  await form.getByRole("button", { name: "Sign in" }).click();
+  await expect(h1(page)).toHaveText("No records yet");
+  expect(page.url()).not.toContain(code);
+  await expect(page.locator(".record")).toContainText("This workspace is empty.");
+  await expect(page.locator(".hlist .entry")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: /Acting as/ })).toHaveCount(0);       // no role switch: you are who you signed in as
+  await expect(page.locator(".who-n")).toHaveText("Rosalind Achterberg");
+
+  // The customer's own policy: pasted, each clause checked, saved as a draft, then put into effect.
+  await page.getByRole("link", { name: "Enter your policy" }).click();
+  await expect(h1(page)).toHaveText("Policy");
+  await expect(page.locator(".lede")).toContainText("No policy is in effect yet.");
+  await page.locator(".paste summary").click();
+  await page.getByLabel("One clause per line, as: ID | Title | Text").fill("S-1 | Supplier is named | The record names the company that supplies the tool.\nK-4 | Keeping period | A dated statement says how long the tool keeps what it is given.\nL-2 | Storage country | The record says in which country the tool stores data.");
+  await page.getByRole("button", { name: "Replace the clauses below with these" }).click();
+  const clause = (n: number) => page.getByRole("group", { name: `Clause ${n}` });
+  await expect(clause(3).getByLabel("Clause ID")).toHaveValue("L-2");
+  await clause(1).getByLabel("Answered by the inventory field").selectOption("vendor");
+  await clause(2).getByLabel("Answered by the inventory field").selectOption("retention");
+  await clause(2).getByLabel("Asks for a dated statement").check();
+  await page.getByRole("button", { name: "Save as draft" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Draft v1 saved with 3 clauses" })).toBeVisible();
+  await page.getByRole("button", { name: "Put v1 into effect" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Policy v1 is in effect from" })).toBeVisible();
+  await expect(page.locator(".lede")).toContainText("Policy v1 is in effect");
+  const axe = async (name: string) => { const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze(); expect(r.violations.map((v) => `${name}: ${v.id} ${v.nodes[0]?.target}`)).toEqual([]); };
+  await axe("policy");
+
+  // Register one system with its own note. Nothing is sent for analysis by registering.
+  await page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Desk" }).click();
+  await page.getByRole("button", { name: "Register a system" }).click();
+  const reg = page.getByRole("dialog", { name: /Register a system for Ashgrove Solicitors/ });
+  await expect(reg.getByLabel("System name")).toHaveValue("");                        // no sample text in a pilot
+  await expect(reg).not.toContainText("Recorded example");
+  await reg.getByLabel("System name").fill("Contract review (Lexmere)");
+  await reg.getByLabel("Tool description or vendor note").fill("Lexmere Review is supplied by Lexmere Ltd, Bristol.\nUploaded contracts are erased 30 days after the engagement ends.");
+  await reg.getByLabel("Date on the note, if it has one").fill("2026-11-20");
+  await reg.getByRole("button", { name: "Register and read the note" }).click();
+  await expect(h1(page)).toHaveText("Contract review (Lexmere)");
+  await expect(sheet(page).locator(".eyebrow")).toContainText("PL-0001");
+  await expect(field(page, "Retention period").locator(".val")).toHaveText("unknown");
+
+  // The live control tells the cost-relevant truth. No key is bound here, so it says exactly that and offers nothing else.
+  const live = page.locator("#live-state");
+  await expect(live).toHaveText("Live analysis is off: no Claude API key is bound to this deployment. Nothing is run in its place.");
+  const run = page.getByRole("button", { name: "Run the live analysis" });
+  await expect(run).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("#propose-why")).toHaveText("Live analysis is off: no Claude API key is bound to this deployment.");
+  const refused = await page.request.post(`/api/systems/${(await (await page.request.get("/api/workspace")).json()).systems[0].id}/proposal`, { data: { idempotency_key: "key-e2e-live-off" } });
+  expect(refused.status()).toBe(422);
+  expect((await refused.json()).error).toMatchObject({ code: "live_unavailable", reason: "no_key" });
+  await expect(page.locator(".proposal")).not.toContainText("Recorded example");
+  await expect(page.locator(".rec-label")).toHaveCount(0);
+
+  // Dated evidence as pasted text.
+  await page.getByRole("button", { name: "Add a dated evidence document" }).click();
+  const doc = page.getByRole("dialog", { name: "Add an evidence document" });
+  await doc.getByLabel("Title").fill("Hosting statement");
+  await doc.getByLabel("Date on the document, if it has one").fill("2026-11-25");
+  await doc.getByLabel("Text of the document").fill("Lexmere hosts all customer files in the United Kingdom.");
+  await doc.getByRole("button", { name: "File document" }).click();
+  await expect(page.locator(".entry[aria-current=true]")).toContainText("Evidence filed: Hosting statement (dated 25 November 2026)");
+  await expect(page.locator(".entry[aria-current=true] .b")).toHaveText("by Rosalind Achterberg");
+  await expect(page.locator(".hlist .entry")).toHaveCount(2);
+  await axe("pilot desk");
+
+  // Export works on a pilot's own record and carries no sample wording.
+  await page.getByRole("button", { name: "Export a redacted packet as of this entry" }).click();
+  await sheet(page).getByRole("link", { name: "Open printable packet" }).click();
+  await expect(h1(page)).toHaveText("Contract review (Lexmere)");
+  await expect(page.locator(".pk-sheet")).toContainText("Review records kept by Ashgrove pilot (test)");
+  await expect(page.locator(".pk-sheet")).not.toContainText(/sample data|Recorded example|Calder Row/i);
+
+  // Sign out: the cookie is gone, the workspace is closed, and the public sample is what it always was.
+  await page.goto("/workspace");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.locator(".l-date")).toHaveText("14 October 2026");
+  expect((await page.request.get("/api/session")).status()).toBe(401);
+  await start(page);
+  await expect(page.locator(".hlist .entry")).toHaveCount(32);
+  await expect(page.locator(".hcount")).toContainText("recorded example, not a live analysis");
+  expect(JSON.stringify(await (await page.request.get("/api/workspace")).json())).not.toContain("Lexmere");
 });

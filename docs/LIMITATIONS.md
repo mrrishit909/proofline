@@ -16,11 +16,19 @@ Stated plainly. This is a fixture-mode build that has never been deployed and ha
 - The CI workflow has not run on GitHub.
 - The Claude Code plugin manifest passes `claude plugin validate`; installing it from the marketplace has not been tried.
 
+## Pilot path
+
+- A pilot workspace is created by the operator with `scripts/create-pilot.mjs` and entered with an invite code. There is no self-serve sign-up, no password reset, no way to add or remove people from the interface, and a lost invite code cannot be recovered.
+- A one-person pilot (an owner and no reviewer) can enter the policy, register systems, file evidence, run and accept a proposal, and export. It cannot approve: a decision needs a reviewer who is not the owner. Create the workspace with `--reviewer` to get a second invite code.
+- Evidence is pasted text only, up to 12,000 characters a document. No file upload, no PDF.
+- The policy editor replaces the whole draft on each save and has no diff view. A clause's date requirement written only in words is not checked by code.
+- The live path has been tested with a mocked SDK only in this repository; whether it has run against the real API is recorded in the coordinator's notes, not here.
+- Deleting a pilot workspace is a list of SQL statements run by the operator (`docs/DEPLOYMENT.md`).
+
 ## Missing
 
-- Sign-in for pilot customers, invitations and a way to create a non-demo workspace.
-- Evidence intake beyond a dated retention statement; file upload.
-- Editing a policy or drafting a new version in the interface. Version 4 is seeded as a draft.
+- File upload; evidence intake of anything but text.
+- Editing a policy in the sample workspace: version 4 is seeded as a draft there and the editor is for pilot workspaces.
 - Paging of the history: a workspace is read whole and capped at 2000 entries.
 - More than one open incident per record.
 - Deleting a single customer's data from the interface (see `docs/DEPLOYMENT.md` for the manual path).

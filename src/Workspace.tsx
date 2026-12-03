@@ -15,6 +15,12 @@ const JOB_ERRORS: Record<string, string> = {
   refusal: "The model declined to answer. Nothing was added to the record.", truncated: "The model's answer was cut off. Nothing was added to the record.",
   malformed: "The model's answer did not match the expected format. Nothing was added to the record.", cap_reached: "The analysis budget for this product is used up.",
   kill_switch: "Live analysis is switched off.", no_evidence: "This record has no tool description on file to read.",
+  stale_prices: "The pinned price table is too old and must be rechecked before any paid call. Nothing was sent.",
+  prompt_too_large: "The policy and evidence together are too large for one analysis. Nothing was sent. Remove or shorten a document and try again.",
+  evidence_too_large: "The newest evidence document is too long to send whole. Nothing was sent.",
+  unknown_model: "The configured model is not in the pinned price table. Nothing was sent.",
+  ledger_unavailable: "The spend ledger could not be read, so no paid call was made.",
+  provider_error: "The provider did not answer. Nothing was added to the record; the attempt is held in the ledger until it is reconciled.",
 };
 const jobError = (code: string | null) => JOB_ERRORS[code ?? ""] ?? "The analysis failed. Nothing was added to the record.";
 const localWhen = (instant: string, tz: string) => { const l = localParts(instant, tz); return { entry_date: l.date, entry_time: l.time }; };
@@ -34,7 +40,8 @@ export function Workspace({ url }: { url: URL }) {
 
 function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url: URL }) {
   const { session, say } = useApp();
-  const me = session!.member, demo = session!.workspace.kind === "demo";
+  const me = session!.member, demo = session!.workspace.kind === "demo", liveMode = session!.analysis_mode === "live";
+  const solo = !d.members.some((m) => m.role === "reviewer");
   const phone = useMedia("(max-width:767px)"), sheetMode = useMedia("(max-width:1023px)");
   const name = (id: string | null) => d.members.find((m) => m.id === id)?.display_name ?? "Not recorded";
   const sysOf = (id: string) => d.systems.find((s) => s.id === id)!;
@@ -48,7 +55,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   const [view, setViewState] = useState<"record" | "timeline">("record");
   const [flash, setFlash] = useState(false);
   const [sheet, setSheet] = useState(false);
-  const [dialog, setDialog] = useState<null | "register" | "retention" | "reopen" | "incident" | "exception" | "close" | "refuse">(null);
+  const [dialog, setDialog] = useState<null | "register" | "retention" | "reopen" | "incident" | "exception" | "close" | "refuse" | "document">(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<{ at: string; message: string } | null>(null);
   const [jobErr, setJobErr] = useState<Record<string, string>>({});
@@ -60,7 +67,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   const polling = useRef(false);
 
   // Safari does not focus a button when it is clicked, so the native dialog cannot be relied on to return focus: do it by name.
-  const OPENER = { register: "register", retention: "addret", reopen: "reopen", incident: "incident", exception: "reqexc", close: "closef", refuse: "refuse" } as const;
+  const OPENER = { register: "register", retention: "addret", reopen: "reopen", incident: "incident", exception: "reqexc", close: "closef", refuse: "refuse", document: "adddoc" } as const;
   const closeDialog = () => { if (!dialog) return; const id = OPENER[dialog]; setDialog(null); setTimeout(() => document.getElementById(id)?.focus(), 0); };
 
   const e = d.entries.find((x) => x.seq === sel);
@@ -226,14 +233,20 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
       <RegisterForm sample={d.sample_registration} org={orgName(me.org_id ?? "")} recorded={session!.analysis_mode === "recorded"} today={session!.today} cancel={closeDialog}
         submit={(f) => { setDialog(null); let id = ""; void act("register", async () => {
           const r = await api<{ system: System; seq?: number }>("/api/systems", "POST", { idempotency_key: regKey.current, ...f }); id = r.system.id; setClient("all"); return r.seq;
-        }, () => `System registered. Reading the vendor note against policy version ${current?.version}.`).then(() => { if (id) void propose(id); }); }} />
+        }, () => (liveMode ? "System registered. Nothing has been sent for analysis: a live analysis runs only when you ask for it." : `System registered. Reading the vendor note against policy version ${current?.version}.`))
+          // The recorded example replays for free. A live analysis is a paid call and is never started for the user.
+          .then(() => { if (id && !liveMode) void propose(id); }); }} />
     </Modal>
   );
 
   if (!e || !sys) return (
     <div className="workspace">
       {bar}
-      <main id="main" className="panes" data-view="timeline">{history}<section className="pane record"><div className="sheet"><h1 tabIndex={-1} ref={h1Ref}>No records yet</h1><p className="none">Register the first system to start its review history.</p></div></section></main>
+      <main id="main" className="panes" data-view="timeline">{history}<section className="pane record"><div className="sheet"><h1 tabIndex={-1} ref={h1Ref}>No records yet</h1>
+        {current ? <p className="none">Policy <Ver v={current.version} /> is in effect. Register the first system to start its review history.</p>
+          : <><p className="none">This workspace is empty. Two steps start it:</p>
+            <ol className="steps"><li><a href="/policy" onClick={(ev) => { ev.preventDefault(); navigate("/policy"); }}>Enter your policy</a> and put it into effect.</li><li>Register a system here, with its vendor note or tool description.</li></ol></>}
+      </div></section></main>
       {registerModal}
     </div>
   );
@@ -272,20 +285,24 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
   const job = d.jobs.find((j) => (JSON.parse(j.input) as { system_id?: string }).system_id === sys.id);
   const running = job && (job.status === "queued" || job.status === "running");
   const failed = jobErr[sys.id] || (job && !proposal && (job.status === "failed" || job.status === "cancelled") ? (job.status === "cancelled" ? "The analysis was cancelled. Nothing was added to the record." : jobError(job.error)) : "");
-  const whyPropose = cannot("propose", me, { owner_id: sys.owner_id });
-  const claudeStep = isLatest && (running || proposal || failed || nowState.status === "Registered") && (
+  const live = session!.live, docCount = new Set(d.evidence.filter((x) => x.system_id === sys.id && !d.evidence.some((n) => n.supersedes_id === x.id)).map((x) => x.id)).size;
+  const whyPropose = cannot("propose", me, { owner_id: sys.owner_id }) || (liveMode && !live.available ? live.message ?? "Live analysis is off." : "");
+  const claudeStep = isLatest && (running || proposal || failed || liveMode || nowState.status === "Registered") && (
     <section className="proposal" aria-labelledby="prop-h">
       <h2 id="prop-h">Proposed inventory entry</h2>
       {running ? <>
-        <p className="state-load" aria-busy="true">Reading the vendor note against policy <Ver v={current!.version} /></p>
+        <p className="state-load" aria-busy="true">{liveMode ? "Live analysis running: reading the evidence against policy " : "Reading the vendor note against policy "}<Ver v={current!.version} /></p>
         <button className="btn quiet" type="button" onClick={() => void act("propose", async () => { await api(`/api/jobs/${job.id}/cancel`, "POST"); }, "The analysis was cancelled.")}>Cancel</button>
       </> : proposal ? <ProposalView p={proposal} me={me} sys={sys} busy={busy} say={say}
         accept={() => void act("proposal", async () => (await api<{ seq: number }>(`/api/proposals/${proposal.id}/accept`, "POST", { version: sys.version })).seq, `Proposal accepted by ${me.display_name}. It is now in the history, marked AI-suggested.`)}
-        dismiss={() => void act("proposal", async () => { await api(`/api/proposals/${proposal.id}/dismiss`, "POST"); }, "Proposal dismissed. Nothing was added to the record.")} />
+        dismiss={() => void act("proposal", async () => { await api(`/api/proposals/${proposal.id}/dismiss`, "POST"); }, `Proposal rejected by ${me.display_name}. Nothing was added to the record.`)} />
         : <>
-          {failed ? <div className="failure" role="alert"><p><b>The analysis did not produce a result.</b> {failed}</p></div> : <p className="none">No proposal has been made for this record yet.</p>}
-          <Act id="propose" why={whyPropose} ok={session!.analysis_mode === "recorded" ? "Replays the recorded example. It only matches the sample vendor note, unchanged." : "Runs a live analysis."} busy={!!busy} announce={say} onClick={() => void propose(sys.id)}>
-            {busy === "propose" ? "Reading the vendor note" : failed ? "Try again" : "Read the vendor note against the policy"}</Act>
+          {failed ? <div className="failure" role="alert"><p><b>The analysis did not produce a result.</b> {failed}</p></div> : <p className="none">{liveMode ? "No proposal is waiting for this record." : "No proposal has been made for this record yet."}</p>}
+          {liveMode && <p className="live-state" id="live-state">{live.available
+            ? <><b>Live analysis is available.</b> One run sends {docCount === 1 ? "the 1 current evidence document" : `the ${docCount} current evidence documents`} and policy <Ver v={current!.version} /> to <span className="mono">{session!.live_model}</span>. It is a paid call against this product's budget, made only when you press the button.</>
+            : <><b>{live.message}</b> Nothing is run in its place.</>}</p>}
+          <Act id="propose" why={whyPropose} ok={!liveMode ? "Replays the recorded example. It only matches the sample vendor note, unchanged." : "Nothing enters the record until you accept the proposal."} busy={!!busy} announce={say} onClick={() => void propose(sys.id)}>
+            {liveMode ? (busy === "propose" ? "Running the live analysis" : failed ? "Run the live analysis again" : "Run the live analysis") : busy === "propose" ? "Reading the vendor note" : failed ? "Try again" : "Read the vendor note against the policy"}</Act>
         </>}
       {err?.at === "proposal" && <p className="err" role="alert">{err.message}</p>}
     </section>
@@ -413,6 +430,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
             {requestNow && <Act id="refuse" quiet why={whyApprove} ok="Adds an entry in your name with your reason. The finding stays open and the owner can ask again." busy={!!busy} announce={say} onClick={() => setDialog("refuse")}>Refuse the exception request</Act>}
             {!requestNow && askable.length > 0 && <Act id="reqexc" quiet why={cannot("exception", me, { owner_id: sys.owner_id })}
               ok={`Asks a reviewer to approve with ${askable.join(" or ")} still open until a date you name.`} busy={!!busy} announce={say} onClick={() => setDialog("exception")}>Request a dated exception</Act>}
+            <Act id="adddoc" quiet why={cannot("file", me, { owner_id: sys.owner_id })} ok="Pasted text with the date printed on the document, if it has one. The proposal step reads every current document." busy={!!busy} announce={say} onClick={() => setDialog("document")}>Add a dated evidence document</Act>
             {nowState.open.includes(INCIDENT_CLAUSE)
               ? <Act id="closef" why={whyClose} ok={`Recorded as ${me.display_name}, reviewer. The incident entry and its follow-up stay in the history.`} busy={!!busy} announce={say} onClick={() => setDialog("close")}>Close the incident finding</Act>
               : <Act id="incident" quiet why={cannot("incident", me, { owner_id: sys.owner_id })} ok="Opens a finding against INC-01 with a dated follow-up. Only a reviewer can close it." busy={!!busy} announce={say} onClick={() => setDialog("incident")}>File an incident</Act>}
@@ -455,7 +473,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
       {draft && draftChange && (
         <div className="switch">
           <p><b>Draft <Ver v={draft.version} /></b> rewords {plural(draftChange.ids.length, "clause")} ({ids(draftChange.ids)}) and adds {draftChange.fresh.length} ({ids(draftChange.fresh)}).</p>
-          <Act id="putv" why={cannot("policy", me)} ok="Takes effect today. Records evidenced against a reworded clause are marked for re-evaluation by rule. No earlier approval changes." busy={!!busy} announce={say}
+          <Act id="putv" why={cannot("policy", me, { solo })} ok="Takes effect today. Records evidenced against a reworded clause are marked for re-evaluation by rule. No earlier approval changes." busy={!!busy} announce={say}
             onClick={() => { let n = 0; void act("index", async () => { n = (await api<{ affected: unknown[] }>(`/api/policy/${draft.version}/effect`, "POST", {})).affected.length; focusAfter.current = "changed"; },
               () => `Policy version ${draft.version} is in effect. ${plural(n, "record")} marked for re-evaluation. Earlier approvals are unchanged.`); }}>
             {busy === "index" ? "Putting it into effect" : <>Put v{draft.version} into effect</>}</Act>
@@ -496,7 +514,7 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
           );
         })}
       </div>
-      <p className="i-foot">Illustrative policy pack, written for this sample.{" "}
+      <p className="i-foot">{demo ? "Illustrative policy pack, written for this sample." : "This workspace's own policy, as entered on the Policy page."}{" "}
         {demo && <button type="button" aria-disabled={!!busy} onClick={() => void act("index", async () => { await api("/api/demo/reset", "POST"); setSel(0); setClient("all"); setJobErr({}); navigate("/workspace", true); focusAfter.current = "h1"; closeSheet(false); }, "Sample restored to its starting state.")}>Reset sample data</button>}</p>
     </aside>
   );
@@ -553,6 +571,19 @@ function Desk({ d, reload, url }: { d: WsData; reload: () => Promise<void>; url:
           <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">Close finding</button></div>
         </form>
       </Modal>
+      <Modal open={dialog === "document"} onClose={closeDialog} labelledBy="doc-h">
+        <form method="dialog" className="wide-form" onSubmit={(ev) => { ev.preventDefault(); const f = new FormData(ev.currentTarget), g = (k: string) => String(f.get(k)).trim(); setDialog(null);
+          void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/documents`, "POST", { version: sys.version, title: g("title"), body: g("body"), statement_date: g("date") || null })).seq,
+            "Evidence document filed. It will be read the next time a proposal is run."); }}>
+          <h2 id="doc-h">Add an evidence document</h2>
+          <p className="hint">Paste the text of one document: a vendor statement, terms, a subprocessor list, an email. Excerpts are checked word for word against exactly what you paste. Filed as {name(sys.owner_id)}, owner.</p>
+          <label>Title <input name="title" required maxLength={160} placeholder="for example: Vendor retention statement" autoComplete="off" /></label>
+          <label>Date on the document, if it has one <input name="date" type="date" max={session!.today} /></label>
+          <label>Text of the document <textarea name="body" required minLength={20} maxLength={12000} rows={9} /></label>
+          <p className="hint">Up to 12,000 characters. A document with no date can never satisfy a clause that asks for a dated statement or sets an age limit.</p>
+          <div className="row"><button className="btn quiet" type="button" onClick={closeDialog}>Cancel</button><button className="btn" type="submit">File document</button></div>
+        </form>
+      </Modal>
       <Modal open={dialog === "refuse"} onClose={closeDialog} labelledBy="ref-h">
         <form method="dialog" onSubmit={(ev) => { ev.preventDefault(); const reason = String(new FormData(ev.currentTarget).get("reason")).trim(); setDialog(null); if (!requestNow) return;
           void act("record", async () => (await api<{ seq: number }>(`/api/systems/${sys.id}/exception-requests/${requestNow.id}/refuse`, "POST", { version: sys.version, reason })).seq, `Exception request refused by ${me.display_name}. The finding stays open.`); }}>
@@ -597,7 +628,7 @@ function ProposalView({ p, me, sys, busy, say, accept, dismiss }: { p: ProposalR
     </li>
   );
   return <>
-    {p.mode === "recorded" && <p className="rec-label">Recorded example, not a live analysis</p>}
+    {p.mode === "recorded" ? <p className="rec-label">Recorded example, not a live analysis</p> : <p className="live-label">Live analysis · model <span className="mono">{p.model}</span> · prompt <span className="mono">{p.prompt_version}</span></p>}
     <p className="p-meta">Read {r.documents.length === 1 ? "1 evidence document" : `${r.documents.length} evidence documents`} on file ({r.documents.map((d) => `${d.title}, ${d.statement_date ? `dated ${fmtDate(d.statement_date)}` : "undated"}`).join("; ")}) against
       all {r.findings.length} clauses of policy <Ver v={p.policy_version} />, as of {fmtDate(r.today)}. Nothing below is in the record until a person accepts it. Run <span className="mono">{p.run_id.slice(0, 22)}</span>, model <span className="mono">{p.model}</span>, prompt <span className="mono">{p.prompt_version}</span>.</p>
     {r.omitted.length > 0 && <div className="p-box"><p><b>Not everything was read.</b> Left out because the evidence was too long to send whole: {r.omitted.join("; ")}.</p></div>}
@@ -630,7 +661,7 @@ function ProposalView({ p, me, sys, busy, say, accept, dismiss }: { p: ProposalR
     <div className="p-actions">
       <Act id="accept" why={why} ok={`Adds ${1 + opens.length} entries to the history, marked "AI-suggested, accepted by ${me.display_name}". Opens ${opens.length ? opens.map((f) => f.clause_id).join(", ") : "no findings"}. Unknown fields stay unknown.`} busy={!!busy} announce={say} onClick={accept}>
         {busy === "proposal" ? "Saving" : "Accept the proposal into the record"}</Act>
-      {!why && <button className="btn quiet" type="button" aria-disabled={!!busy} onClick={() => { if (!busy) dismiss(); }}>Dismiss</button>}
+      {!why && <button className="btn quiet" type="button" aria-disabled={!!busy} onClick={() => { if (!busy) dismiss(); }}>Reject the proposal</button>}
     </div>
   </>;
 }
