@@ -111,7 +111,8 @@ export const ASSESSMENT_WORDS: Record<Assessment, string> = {
 
 export type Action = "register" | "propose" | "file" | "approve" | "close" | "reopen" | "incident" | "exception" | "policy" | "settings" | "export";
 export type Actor = { id: string; display_name: string; role: Role };
-export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; filed_by?: string[] } = {}): string {
+// solo: the workspace has no reviewer at all (a one-person pilot). Its owner then keeps the policy; approval still needs a reviewer.
+export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; filed_by?: string[]; solo?: boolean } = {}): string {
   const owns = who.role === "owner" && (ctx.owner_id === undefined || ctx.owner_id === who.id);
   const notYours = `${who.display_name} does not own this record.`;
   switch (action) {
@@ -140,7 +141,8 @@ export function cannot(action: Action, who: Actor, ctx: { owner_id?: string; fil
       if (who.role === "owner") return "";
       return who.role === "reader" ? "Readers cannot change a workspace. A client's owner registers its systems." : "Systems are registered by the client's owner. Switch to Owner to register one.";
     case "policy":
-      return who.role === "reviewer" ? "" : `Policy versions are issued by the reviewing partner. ${who.role === "reader" ? "Readers" : "Owners"} cannot put one into effect.`;
+      if (who.role === "reviewer" || (who.role === "owner" && ctx.solo)) return "";
+      return `Policy versions are issued by the reviewing partner. ${who.role === "reader" ? "Readers" : "Owners"} cannot put one into effect.`;
     case "settings":
       return who.role === "reviewer" ? "" : `Workspace settings are changed by the reviewing partner. ${who.role === "reader" ? "Readers" : "Owners"} can read them.`;
     case "reopen":

@@ -2,11 +2,13 @@
 // Every handler below the session gate reads c.var.s and scopes its SQL by s.ws.
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { getCookie, setCookie } from "hono/cookie";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { csv, d1, newId, readSession, sha256Hex, signSession, type Session } from "./lib";
-import { type Ctx, Fail, RECORDED_LABEL, SAMPLE_REGISTRATION, type Sql, acceptProposal, approve, closeFinding, createExport, createProposalJob, dismissProposal, fileIncident, fileRetention, getJob,
-  loadWorkspace, putPolicyInEffect, refuseException, registerSystem, reopen, requestException, runJob, seedDemo, setTimeZone, wipeWorkspace } from "./domain";
+import { type Ctx, DEFAULT_MODEL, Fail, MAX_CLAUSES, MAX_DOCUMENT_CHARS, RECORDED_LABEL, SAMPLE_REGISTRATION, type Sql, acceptProposal, approve, closeFinding, createExport, createProposalJob, dismissProposal, fileDocument, fileIncident, fileRetention, getJob,
+  loadWorkspace, putPolicyInEffect, refuseException, registerSystem, reopen, requestException, runJob, savePolicyDraft, seedDemo, setTimeZone, wipeWorkspace } from "./domain";
+import { PRICES, pricesStale } from "./meter";
+import { PROPOSE_MAX_TOKENS } from "./propose";
 import { EvalBody, runEval } from "./eval";
 import { type Member, clientReport, fmtDate, localParts } from "./rules";
 import { PARTNER, TIME_ZONE } from "./sample";
@@ -18,9 +20,10 @@ type C = Context<App>;
 
 const COOKIE = "pl_session";
 const DEMO_TTL_MS = 24 * 3600 * 1000;
+const PILOT_TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_DEMO_WORKSPACES = 400;   // refuse new demos beyond this until old ones expire
 const MAX_BODY = 16 * 1024;
-const APP_ROUTES = /^\/(|pricing|walkthrough|workspace|inbox|clients|settings|packet\/[A-Za-z0-9_-]{1,64})$/;
+const APP_ROUTES = /^\/(|pricing|walkthrough|login|workspace|inbox|clients|settings|policy|packet\/[A-Za-z0-9_-]{1,64})$/;
 const MARKETING = /^\/(|pricing|walkthrough)$/;      // the only routes a crawler may index
 const HEADERS = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" };
@@ -46,6 +49,16 @@ const Version = z.number().int().min(1);
 const Line = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\r\n]*$/, "One line only.");
 const DateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
+// Fixed-window counter (same mechanism as bidpilot): true while the key is within its allowance.
+async function allowed(db: Sql, key: string, max: number, windowSec: number): Promise<boolean> {
+  const t = Math.floor(Date.now() / 1000);
+  await db.run(`INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1) ON CONFLICT(key) DO UPDATE SET
+    count = CASE WHEN window_start + ?3 <= ?2 THEN 1 ELSE count + 1 END, window_start = CASE WHEN window_start + ?3 <= ?2 THEN ?2 ELSE window_start END`, key, t, windowSec);
+  return ((await db.first<{ count: number }>("SELECT count FROM rate_limits WHERE key = ?", key))?.count ?? 0) <= max;
+}
+const ip = (c: C) => c.req.header("CF-Connecting-IP") ?? "local";
+const sameText = (a: string, b: string) => { let d = a.length ^ b.length; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ (b.charCodeAt(i) || 0); return d === 0; };
+
 async function startSession(c: C, s: Session) {
   setCookie(c, COOKIE, await signSession(c.env.SESSION_SECRET!, s), {
     httpOnly: true, sameSite: "Lax", path: "/", maxAge: Math.floor((s.exp - Date.now()) / 1000), secure: new URL(c.req.url).protocol === "https:" });
@@ -58,7 +71,10 @@ app.onError((e, c) => {
   console.error(e instanceof Error ? e.message : "error");
   return fail(c, 500, "server_error", "Something went wrong on the server. Reload before trying again.");
 });
-app.use("/api/*", bodyLimit({ maxSize: MAX_BODY, onError: (c) => c.json({ error: { code: "too_large", message: "The request body is larger than 16 KB." } }, 413) }));
+// 16 KB for every JSON route but one: a whole policy (up to 40 clauses) is allowed 64 KB.
+const limit = (kb: number) => bodyLimit({ maxSize: kb * 1024, onError: (c) => c.json({ error: { code: "too_large", message: `The request body is larger than ${kb} KB.` } }, 413) });
+const small = limit(MAX_BODY / 1024), policySized = limit(64);
+app.use("/api/*", (c, next) => (c.req.path === "/api/policy/draft" ? policySized : small)(c, next));
 app.use("/api/*", async (c, next) => {
   if (!c.env.SESSION_SECRET) return fail(c, 500, "not_configured", "SESSION_SECRET is not set on the server.");
   if (c.req.method !== "GET") {
@@ -92,6 +108,27 @@ app.post("/api/demo/start", async (c) => {
   await audit(db, ws, m.id, "demo.start", ws);
   return c.json({ workspace_id: ws, member: m, counts, expires_at: new Date(exp).toISOString() }, 201);
 });
+
+/* ---------- pilot sign-in ---------- */
+
+// Invite codes are stored as SHA-256 hashes. An unknown workspace and a wrong code get the same answer.
+app.post("/api/login", async (c) => {
+  const b = await body(c, z.object({ workspace_id: z.string().trim().min(1).max(64), invite_code: z.string().trim().min(8).max(128) }));
+  if (!b.ok) return b.res;
+  const db = d1(c.env.DB);
+  if (!(await allowed(db, `login:${ip(c)}:${b.data.workspace_id}`, 5, 900))) return fail(c, 429, "rate_limited", "Too many sign-in attempts. Wait 15 minutes and try again.");
+  const members = await db.all<{ id: string; display_name: string; role: Session["role"]; invite_hash: string }>(
+    "SELECT m.id, m.display_name, m.role, m.invite_hash FROM members m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.kind = 'pilot' AND m.invite_hash IS NOT NULL", b.data.workspace_id);
+  const given = await sha256Hex(b.data.invite_code);
+  let m: (typeof members)[number] | undefined;
+  for (const x of members) if (sameText(x.invite_hash, given)) m = x;   // every row is compared: no early exit
+  if (!m) return fail(c, 401, "bad_login", "That workspace and invite code do not match.");
+  await startSession(c, { ws: b.data.workspace_id, member: m.id, role: m.role, kind: "pilot", exp: Date.now() + PILOT_TTL_MS });
+  await audit(db, b.data.workspace_id, m.id, "auth.login", m.id);
+  return c.json({ workspace_id: b.data.workspace_id, member: { id: m.id, display_name: m.display_name, role: m.role } });
+});
+
+app.post("/api/logout", (c) => { deleteCookie(c, COOKIE, { path: "/" }); return c.json({ ok: true }); });
 
 /* ---------- public: pilot interest. Stored privately; no route reads it back ---------- */
 
@@ -147,7 +184,7 @@ app.get("/api/admin/ledger", async (c) => {
 /* ---------- session gate ---------- */
 
 app.use("/api/*", async (c, next) => {
-  if (c.req.path === "/api/demo/start" || c.req.path === "/api/pilot-interest" || c.req.path.startsWith("/api/admin/")) return next();
+  if (/^\/api\/(demo\/start|login|logout|pilot-interest|admin\/)/.test(c.req.path)) return next();
   const s = await readSession(c.env.SESSION_SECRET!, getCookie(c, COOKIE));
   if (!s) return fail(c, 401, "no_session", "No session. Start the sample to continue.");
   const db = d1(c.env.DB);
@@ -160,8 +197,34 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 
-// Live analysis needs a pilot workspace AND a key. The public demo is always recorded.
-const mode = (c: C) => (c.var.s.kind === "pilot" && c.env.ANTHROPIC_API_KEY ? "live" : "recorded");
+// A pilot workspace is live; the public sample is always recorded, whatever is bound to the deployment.
+const mode = (c: C) => (c.var.s.kind === "pilot" ? "live" : "recorded");
+
+// Whether a paid call could be made right now, and if not, exactly why. Nothing is offered in its place.
+const LIVE_OFF: Record<string, string> = {
+  demo: "The sample workspace never makes a paid call. It replays a recorded example.",
+  no_key: "Live analysis is off: no Claude API key is bound to this deployment.",
+  unknown_model: "Live analysis is off: the configured model is not in the pinned price table.",
+  stale_prices: "Live analysis is off: the pinned price table is too old and must be rechecked before any paid call.",
+  ledger_unavailable: "Live analysis is off: the spend ledger could not be read.",
+  kill_switch: "Live analysis is off: the operator has switched paid analysis off.",
+  cap_reached: "Live analysis is off: the product's spending cap has been reached.",
+};
+const liveModel = (c: C) => c.env.CLAUDE_MODEL ?? DEFAULT_MODEL;
+async function liveState(c: C): Promise<{ available: boolean; reason: string | null; message: string | null }> {
+  const off = (reason: string) => ({ available: false, reason, message: LIVE_OFF[reason]! });
+  if (c.var.s.kind !== "pilot") return off("demo");
+  if (!c.env.ANTHROPIC_API_KEY) return off("no_key");
+  const price = PRICES.models[liveModel(c)];
+  if (!price) return off("unknown_model");
+  if (pricesStale()) return off("stale_prices");
+  const b = await c.var.s.db.first<{ cap_nano: number; settled_nano: number; reserved_nano: number; kill: number }>("SELECT cap_nano, settled_nano, reserved_nano, kill FROM budget WHERE id = 1");
+  if (!b) return off("ledger_unavailable");
+  if (b.kill) return off("kill_switch");
+  // The output allowance alone is the least one run reserves. If that does not fit under the cap, no run will.
+  if (b.settled_nano + b.reserved_nano + PROPOSE_MAX_TOKENS * price.out > b.cap_nano) return off("cap_reached");
+  return { available: true, reason: null, message: null };
+}
 
 app.post("/api/demo/reset", async (c) => {
   const s = c.var.s;
@@ -190,7 +253,7 @@ app.post("/api/demo/actor", async (c) => {
 app.get("/api/session", async (c) => {
   const s = c.var.s;
   const w = await s.db.first<{ name: string; expires_at: string | null }>("SELECT name, expires_at FROM workspaces WHERE id = ?", s.ws);
-  return c.json({ workspace: { id: s.ws, kind: s.kind, name: w?.name, expires_at: w?.expires_at }, member: s.me, analysis_mode: mode(c), recorded_label: RECORDED_LABEL,
+  return c.json({ workspace: { id: s.ws, kind: s.kind, name: w?.name, expires_at: w?.expires_at }, member: s.me, analysis_mode: mode(c), live: await liveState(c), live_model: liveModel(c), recorded_label: RECORDED_LABEL,
     time_zone: s.tz, today: localParts(now(), s.tz).date });
 });
 
@@ -216,6 +279,10 @@ app.post("/api/systems/:id/proposal", async (c) => {
   const b = await body(c, z.object({ idempotency_key: Key }));
   if (!b.ok) return b.res;
   const s = c.var.s;
+  if (mode(c) === "live") {
+    const live = await liveState(c);
+    if (!live.available) return fail(c, 422, "live_unavailable", live.message!, { reason: live.reason });
+  }
   const r = await createProposalJob(ctx(c), c.req.param("id"), b.data.idempotency_key, mode(c));
   // A queued job whose first request died is picked up again here; runJob ignores anything not queued.
   const work = runJob(s.db, c.env, s.ws, r.job.id);
@@ -251,6 +318,24 @@ app.post("/api/proposals/:id/dismiss", async (c) => { await dismissProposal(ctx(
 app.post("/api/systems/:id/evidence", async (c) => {
   const b = await body(c, z.object({ version: Version, kind: z.literal("retention_statement"), period: Line(60), statement_date: DateOnly, source: Line(60) }));
   return b.ok ? c.json(await fileRetention(ctx(c), c.req.param("id"), b.data), 201) : b.res;
+});
+
+// Any other evidence document as pasted text, with the date printed on it or none.
+app.post("/api/systems/:id/documents", async (c) => {
+  const b = await body(c, z.object({ version: Version, title: Line(160), body: z.string().trim().min(20).max(MAX_DOCUMENT_CHARS), statement_date: DateOnly.nullable().default(null) }));
+  return b.ok ? c.json(await fileDocument(ctx(c), c.req.param("id"), b.data), 201) : b.res;
+});
+
+// A pilot customer's own policy, saved as the draft for the next version. The sample's policy is fixed.
+app.put("/api/policy/draft", async (c) => {
+  if (c.var.s.kind !== "pilot") return fail(c, 403, "not_pilot", "The sample workspace's policy is fixed. A pilot workspace enters its own.");
+  const b = await body(c, z.object({ clauses: z.array(z.object({
+    clause_id: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/, "Letters, digits, dot, dash or underscore; up to 32 characters."),
+    title: Line(160), text: z.string().trim().min(1).max(1000),
+    field: z.enum(["vendor", "purpose", "data", "scope", "retention"]).nullable().default(null),
+    requires_dated: z.boolean().default(false), max_age_months: z.number().int().min(1).max(120).nullable().default(null),
+  })).min(1).max(MAX_CLAUSES) }));
+  return b.ok ? c.json(await savePolicyDraft(ctx(c), b.data.clauses)) : b.res;
 });
 
 app.post("/api/systems/:id/decision", async (c) => {

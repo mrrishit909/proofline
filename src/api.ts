@@ -49,4 +49,4 @@ export function useMedia(q: string): boolean {
 
 export const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join(""));
 
-export type SessionInfo = { workspace: { id: string; kind: "demo" | "pilot"; name: string; expires_at: string | null }; member: Member; analysis_mode: "recorded" | "live"; recorded_label: string; time_zone: string; today: string };
+export type SessionInfo = { workspace: { id: string; kind: "demo" | "pilot"; name: string; expires_at: string | null }; member: Member; analysis_mode: "recorded" | "live"; live: { available: boolean; reason: string | null; message: string | null }; live_model: string; recorded_label: string; time_zone: string; today: string };
