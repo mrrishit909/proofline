@@ -1,6 +1,6 @@
 # Limitations
 
-Stated plainly. This is a fixture-mode build that has never been deployed and has never called the Claude API.
+Stated plainly. The site is deployed and pilot workspaces call the Claude API (claude-sonnet-5-5) through a metered route; the public sample is always recorded. All data is synthetic and there are no customers. Sections below written for the fixture build still describe the sample.
 
 ## Fixture only
 

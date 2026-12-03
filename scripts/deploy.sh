@@ -63,4 +63,4 @@ check "/workspace?entry=25" 200
 check /no-such-page 404
 check /api/session 401
 [ "$FAIL" = 0 ] || { echo "One or more checks did not return the expected status." >&2; exit 1; }
-echo "Deployed. No API key was set: the site runs in recorded mode."
+if npx wrangler secret list 2>/dev/null | grep -q '"ANTHROPIC_API_KEY"'; then echo "Deployed. ANTHROPIC_API_KEY is set (value not shown): pilot workspaces run live; the public sample stays recorded."; else echo "Deployed. ANTHROPIC_API_KEY is not set: everything runs in recorded mode."; fi
