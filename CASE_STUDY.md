@@ -1,6 +1,6 @@
 # Proofline: case study (draft)
 
-Live URL: https://proofline.mrrishit909.workers.dev. Live-run cost: pending live run. Repository: https://github.com/mrrishit909/proofline
+Live URL: https://proofline.mrrishit909.workers.dev. Live model: claude-sonnet-5-5, about $0.011 to $0.019 per proposal. Repository: https://github.com/mrrishit909/proofline
 
 ## The buyer decision
 
@@ -30,9 +30,11 @@ Only what was measured, all locally, on 2026-11-29:
 | Accessibility scan | No WCAG A or AA violations found by axe on any screen | `e2e/journey.spec.ts` |
 | Reflow and zoom | No horizontal scrolling at 320 px or at 200% | `evidence/*-reflow-320.png`, `*-zoom-200.png` |
 | Workspace history query, 600 entries | 0.56 ms median | `evidence/scale.md`; node:sqlite, not D1 |
-| API spend | 0 USD of a 30 USD cap | No call made |
+| Held-out evaluation, 8 synthetic cases, Sonnet 5.5 | Every exact threshold met: 12 of 12 gaps found, 0 of 21 false flags, 0 unsupported findings, stale evidence 2 of 2, 0 critical failures; median 4.6 s, $0.013 per case | `five-builds` evaluation records |
+| Live pilot journey on the deployed site | policy entered and put in effect, system registered, live proposal with verified excerpts, stale subprocessor list flagged by the date rule, accepted by a named owner, redacted packet exported ($0.019) | 2026-12-03 |
+| API spend, all development, evaluation and live runs | $0.49 of a $30 cap | production ledger |
 
-Not measured: model quality, review time with and without a packet, anything on a deployed site, any real user.
+Not measured: review time with and without a packet, any real user. The held-out result is one run with one labeler; eight cases cannot establish a rate.
 
 ## Limits
 
