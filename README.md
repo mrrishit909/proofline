@@ -66,21 +66,9 @@ To enable live mode later: create a pilot workspace and sign-in path, set `ANTHR
 - The phone record view hides the "After entry N" sentence so the decision fits the first screen.
 - Screen readers, real devices and 200% zoom have not been checked. WebKit was checked through Playwright, not Safari itself.
 
-## Claude Code skill
-
-The repository is also a Claude Code plugin with one skill, `review-policy-evidence`: given a tool description, a policy with clause IDs and evidence texts, it lists each finding with its clause ID and a verbatim excerpt and marks every inventory field known, inferred or unknown. It needs no API key and does not call the product.
-
-```
-/plugin marketplace add mrrishit909/proofline
-/plugin install proofline --marketplace mrrishit909/proofline
-/review-policy-evidence examples/review-policy-evidence/input.md
-```
-
-Inside a clone the skill is available without installing (`.claude/skills/review-policy-evidence/SKILL.md`). The manifest passes `claude plugin validate .`; the marketplace install has not been tried.
-
 ## More documents
 
-`docs/ARCHITECTURE.md`, `docs/API.md`, `docs/DATA_SOURCES.md`, `docs/TESTING.md`, `docs/LIMITATIONS.md`, `docs/DEPLOYMENT.md`, `docs/VISUAL_DESIGN.md`, `docs/MOTION_SYSTEM.md`, `CASE_STUDY.md`, `evidence/lighthouse.md`, `evidence/scale.md`, `walkthrough/ARTIFACT_PROMPT.md`. Example output: `examples/redacted-packet-PL-0027.json`.
+`docs/ARCHITECTURE.md`, `docs/API.md`, `docs/DATA_SOURCES.md`, `docs/TESTING.md`, `docs/LIMITATIONS.md`, `docs/DEPLOYMENT.md`, `docs/VISUAL_DESIGN.md`, `docs/MOTION_SYSTEM.md`, `CASE_STUDY.md`, `evidence/lighthouse.md`, `evidence/scale.md`. Example output: `examples/redacted-packet-PL-0027.json`.
 
 ## Layout
 

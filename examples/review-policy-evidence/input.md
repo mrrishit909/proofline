@@ -1,4 +1,4 @@
-# Synthetic input for the review-policy-evidence skill
+# Synthetic input for a policy evidence review
 
 Everything here is invented: the agency, the vendor, the people and the policy.
 

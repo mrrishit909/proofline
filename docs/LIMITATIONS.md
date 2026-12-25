@@ -14,7 +14,6 @@ Stated plainly. The site is deployed and pilot workspaces call the Claude API (c
 - The live path through `worker/meter.ts` (token counting, reservation, settlement) is typechecked and its ledger arithmetic is unit tested, but no request has been sent. Token counts in `evidence/scale.md` are assumptions.
 - `scripts/deploy.sh` has been syntax-checked only.
 - The CI workflow has not run on GitHub.
-- The Claude Code plugin manifest passes `claude plugin validate`; installing it from the marketplace has not been tried.
 
 ## Pilot path
 

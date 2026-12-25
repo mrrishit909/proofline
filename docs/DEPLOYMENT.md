@@ -21,7 +21,7 @@ Run `scripts/deploy.sh` again. Every step is idempotent: the database is found, 
 | `ADMIN_TOKEN` | optional | Opens `GET /api/admin/ledger` to the operator |
 | `CLAUDE_MODEL` | optional variable | Overrides the default model |
 
-Local runs read `.dev.vars`, which is git-ignored. No secret belongs in the repository, the shell environment of a Claude Code session, or `wrangler.jsonc`.
+Local runs read `.dev.vars`, which is git-ignored. No secret belongs in the repository, the shell environment, or `wrangler.jsonc`.
 
 ## Pilot workspaces
 
