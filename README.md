@@ -2,6 +2,8 @@
 
 Review records for the AI tools a managed-service partner looks after on behalf of small clients. For each tool it keeps who approved it, on what evidence and under which version of the client's policy, and it can show the record as it stood after any entry in its history. It exports a redacted packet for answering a client questionnaire. It does not give legal advice or certify anything.
 
+Try the walkthrough in your browser (synthetic data, no sign-in, nothing is sent): https://mrrishit909.github.io/proofline/
+
 This build is a thin working journey in **fixture mode**. All data is synthetic: the partner, the four client organizations, the vendors and every person named are fictional.
 
 ## Quick start (demo mode, no accounts, no API key)
